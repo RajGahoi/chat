@@ -124,15 +124,24 @@ export function localImages(html) {
   return [...String(html ?? '').matchAll(/<img\b[^>]*>/gi)].map((m) => attr(m[0], 'src')).filter((src) => src == null || src === '' || LOCAL(src));
 }
 
-// External resources (http(s):// or //) in src, stylesheet href, or CSS url(...) are blocked by the published page's CSP
+// External resources (http(s):// or //) in src, srcset, stylesheet href, or CSS url()/@import are blocked by the published page's CSP
 // (default-src 'unsafe-inline' data: blob:; connect-src 'none') and would leak visitor IPs to third parties.
 const EXTERNAL_URL = /^(?:https?:)?\/\//i;
 export function externalAssets(html) {
-  const s = String(html ?? '');
+  const s = String(html ?? '').replace(/<!--[\s\S]*?-->/g, '');
   const found = [];
   for (const m of s.matchAll(/<(?:img|script|source|video|audio|iframe|embed)\b[^>]*>/gi)) {
     const src = attr(m[0], 'src');
     if (src && EXTERNAL_URL.test(src.trim())) found.push(src.trim());
+    if (/^<(?:img|source)\b/i.test(m[0])) {
+      const srcset = attr(m[0], 'srcset');
+      if (srcset) {
+        for (const entry of srcset.split(',')) {
+          const u = entry.trim().split(/\s+/)[0];
+          if (u && EXTERNAL_URL.test(u)) found.push(u);
+        }
+      }
+    }
   }
   for (const m of s.matchAll(/<link\b[^>]*>/gi)) {
     if (!/\bstylesheet\b/i.test(attr(m[0], 'rel') || '')) continue;
@@ -144,8 +153,8 @@ export function externalAssets(html) {
     ...[...s.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map((m) => m[1] ?? m[2] ?? ''),
   ];
   for (const css of cssBlocks) {
-    for (const m of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)/gi)) {
-      const u = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    for (const m of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')/gi)) {
+      const u = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '').trim();
       if (u && EXTERNAL_URL.test(u)) found.push(u);
     }
   }
