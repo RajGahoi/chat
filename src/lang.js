@@ -69,17 +69,19 @@ export function withPageLang(html, lang = '') {
   }
   if (!code) code = 'en';
   const attrs = m[1];
-  const langMatch = /\blang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-  const existing = (langMatch?.[1] ?? langMatch?.[2] ?? langMatch?.[3] ?? '').trim().toLowerCase();
+  const langMatch = /(?:^|\s)(lang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))/i.exec(attrs);
+  const existing = (langMatch?.[2] ?? langMatch?.[3] ?? langMatch?.[4] ?? '').trim().toLowerCase();
   let nextAttrs = attrs;
   if (!langMatch) {
     nextAttrs = ` lang="${code}"${attrs}`;
   } else if (existing === '' || (existing === 'en' && code !== 'en')) {
-    nextAttrs = attrs.replace(/\blang\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, `lang="${code}"`);
+    nextAttrs = attrs.replace(langMatch[1], `lang="${code}"`);
   }
   const effective = existing && existing !== 'en' ? existing.slice(0, 2) : code;
-  if (RTL_LANGS.has(effective) && !/\bdir\s*=/i.test(nextAttrs)) {
-    nextAttrs += ' dir="rtl"';
+  const dirMatch = /(?:^|\s)(dir\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))/i.exec(nextAttrs);
+  if (RTL_LANGS.has(effective)) {
+    if (!dirMatch) nextAttrs += ' dir="rtl"';
+    else if (!existing || existing === 'en') nextAttrs = nextAttrs.replace(dirMatch[1], 'dir="rtl"');
   }
   return s.slice(0, m.index) + `<html${nextAttrs}>` + s.slice(m.index + m[0].length);
 }

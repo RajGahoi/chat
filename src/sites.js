@@ -302,7 +302,8 @@ footer{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;paddin
 // photo is a data: URL (from photo.js) or empty; it is written once, as a CSS variable, and used by the hero and the band.
 export function renderSite(s, photo = '', lang = '') {
   const hasPhoto = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(photo);
-  const pageLang = String(lang || '').trim().slice(0, 2).toLowerCase() || detectLang([s.title, s.tagline, s.about].filter(Boolean).join(' ')) || 'en';
+  let pageLang = String(lang || '').trim().slice(0, 2).toLowerCase();
+  if (!pageLang || pageLang === 'en') pageLang = detectLang([s.title, s.tagline, s.about].filter(Boolean).join(' ')) || pageLang || 'en';
   const desc = s.tagline || s.about.slice(0, 150) || s.title;
   const meta = s.layout === 'event' ? [s.when, s.where].filter(Boolean).join(' · ') : KIND[s.layout];
   const fl = facts(s);
