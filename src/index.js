@@ -1116,7 +1116,7 @@ function allowedMethods(path, env) {
 
 function methodNotAllowed(request, path, env) {
   const allowed = allowedMethods(path, env);
-  if (!allowed) return null;
+  if (!allowed || allowed.includes(request.method)) return null;
   const allow = allowed.join(', ');
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { Allow: allow } });
   if (JSON_METHOD_ROUTES.has(path)) return json(405, { error: 'Method Not Allowed' }, { Allow: allow });
