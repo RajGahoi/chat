@@ -124,7 +124,7 @@ describe('externalAssets blocks CSP-blocked external resources on publish', () =
       '<!-- old hero: <img src="https://example.com/old.jpg"> -->',
       '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">',
       '<link rel="icon" href="https://example.com/favicon.ico">',
-      '<style>@import "https://fonts.example/import.css"; .hero{background:url("https://cdn.example.com/bg.jpg")} .ok{background:url(data:image/svg+xml;base64,AAAA)} .clip{clip-path:url(#c)}</style>',
+      '<style>/* @import "https://example.test/unused.css"; */ @import "https://fonts.example/import.css"; .hero{background:url("https://cdn.example.com/bg.jpg")} .ok{background:url(data:image/svg+xml;base64,AAAA)} .clip{clip-path:url(#c)}</style>',
       '</head><body>',
       '<img src="https://via.placeholder.com/300x200/ddd/666" srcset="https://cdn.example.com/hero.jpg 1x, https://cdn.example.com/hero2x.jpg 2x" alt="Candle">',
       '<picture><source srcset="https://cdn.example.com/source.webp 1x"></picture>',
@@ -145,6 +145,7 @@ describe('externalAssets blocks CSP-blocked external resources on publish', () =
       'https://cdn.example.com/bg.jpg',
       '//cdn.example.com/p.png',
     ]);
+    expect(externalAssets('<style>/* @import "https://example.test/unused.css"; */ body{color:navy}</style>')).toEqual([]);
   });
 
   test('publish rejects external placeholder/srcset/@import resources and succeeds once replaced with inline SVG', async () => {

@@ -127,6 +127,31 @@ export function localImages(html) {
 // External resources (http(s):// or //) in src, srcset, stylesheet href, or CSS url()/@import are blocked by the published page's CSP
 // (default-src 'unsafe-inline' data: blob:; connect-src 'none') and would leak visitor IPs to third parties.
 const EXTERNAL_URL = /^(?:https?:)?\/\//i;
+function stripCssComments(css) {
+  let out = '';
+  let quote = '';
+  let escaped = false;
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i];
+    if (quote) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+    } else if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      if (end === -1) break;
+      out += ' ';
+      i = end + 1;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
 export function externalAssets(html) {
   const s = String(html ?? '').replace(/<!--[\s\S]*?-->/g, '');
   const found = [];
@@ -152,7 +177,8 @@ export function externalAssets(html) {
     ...[...s.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]),
     ...[...s.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map((m) => m[1] ?? m[2] ?? ''),
   ];
-  for (const css of cssBlocks) {
+  for (const rawCss of cssBlocks) {
+    const css = stripCssComments(rawCss);
     for (const m of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')/gi)) {
       const u = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '').trim();
       if (u && EXTERNAL_URL.test(u)) found.push(u);
