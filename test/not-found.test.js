@@ -60,4 +60,9 @@ test('unsupported methods on missing app assets stay 404 (#714)', async () => {
   const existingPost = await worker.fetch(new Request(`${ORIGIN}${existingAsset}`, { method: 'POST' }), env);
   expect(existingPost.status).toBe(405);
   expect(existingPost.headers.get('allow')).toBe('GET, HEAD');
+
+  const gatewayEnv = { ...env, CONNECTORS_GATEWAY: '1', CONNECTORS_APP_SECRET: 'gateway-test-secret' };
+  const connectPost = await worker.fetch(new Request(`${ORIGIN}/connect/google-drive`, { method: 'POST' }), gatewayEnv);
+  expect(connectPost.status).toBe(405);
+  expect(connectPost.headers.get('allow')).toBe('GET, HEAD');
 });

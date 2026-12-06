@@ -1107,7 +1107,7 @@ const JSON_METHOD_ROUTES = new Set(['/voice', '/settings/data', '/health', '/ale
 function allowedMethods(path, env) {
   if (GET_ROUTES.has(path) || path.startsWith('/logo/') || (path.startsWith('/_app/') && appAsset(path))
     || /^\/s\/[a-f0-9]{16}$/.test(path) || /^\/i\/[a-f0-9]{16}\.(jpg|png|webp|svg)$/.test(path) || /^\/v\/[a-f0-9]{16}\.mp4$/.test(path)
-    || (gatewayOn(env) && genericRoute(path))) {
+    || (gatewayOn(env) && /^\/connect\/[a-z0-9-]{1,40}$/.test(path))) {
     return ['GET', 'HEAD'];
   }
   if (POST_ROUTES.has(path)) return ['POST'];
