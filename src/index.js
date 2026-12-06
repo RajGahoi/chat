@@ -1005,6 +1005,7 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
           .catch((e) => emit({ error: String(e?.message || e).slice(0, 200) }))
           .finally(() => w.close().catch(() => {}));
         if (waitUntil) waitUntil(job);
+        else void job;
         return new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-accel-buffering': 'no' } });
       }
       const r = await modelFrom(env, fetchImpl, chosen, freeModelOpts(env, await who(login), anon))(messages);
