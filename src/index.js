@@ -1105,7 +1105,7 @@ const POST_ROUTES = new Set(['/alexa', '/github/run-result', '/connect/thor/done
 const JSON_METHOD_ROUTES = new Set(['/voice', '/settings/data', '/health', '/alexa', '/alexa/voice', '/github/run-result']);
 
 function allowedMethods(path, env) {
-  if (GET_ROUTES.has(path) || path.startsWith('/logo/') || path.startsWith('/_app/')
+  if (GET_ROUTES.has(path) || path.startsWith('/logo/') || (path.startsWith('/_app/') && appAsset(path))
     || /^\/s\/[a-f0-9]{16}$/.test(path) || /^\/i\/[a-f0-9]{16}\.(jpg|png|webp|svg)$/.test(path) || /^\/v\/[a-f0-9]{16}\.mp4$/.test(path)
     || (gatewayOn(env) && genericRoute(path))) {
     return ['GET', 'HEAD'];

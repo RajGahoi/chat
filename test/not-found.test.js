@@ -44,3 +44,20 @@ test('wrong method on existing routes returns 405 with Allow header, OPTIONS ret
   const unknownPost = await worker.fetch(new Request(`${ORIGIN}/nope-xyz-404`, { method: 'POST' }), env);
   expect(unknownPost.status).toBe(404);
 });
+
+test('unsupported methods on missing app assets stay 404 (#714)', async () => {
+  const env = { SESSION_SECRET: 'x'.repeat(32) };
+  const missingAsset = '/_app/missing-review-asset.js';
+  const post = await worker.fetch(new Request(`${ORIGIN}${missingAsset}`, { method: 'POST' }), env);
+  expect(post.status).toBe(404);
+  expect(post.headers.get('allow')).toBe(null);
+
+  const options = await worker.fetch(new Request(`${ORIGIN}${missingAsset}`, { method: 'OPTIONS' }), env);
+  expect(options.status).toBe(404);
+  expect(options.headers.get('allow')).toBe(null);
+
+  const existingAsset = '/_app/app.000000000000.js';
+  const existingPost = await worker.fetch(new Request(`${ORIGIN}${existingAsset}`, { method: 'POST' }), env);
+  expect(existingPost.status).toBe(405);
+  expect(existingPost.headers.get('allow')).toBe('GET, HEAD');
+});
