@@ -3,6 +3,7 @@ import { WIDGETS, parseWidget, widgetPrompt } from '../src/widgets.js';
 import { parseAction, runTask } from '../src/loop.js';
 import { SYSTEM } from '../src/prompt.js';
 import { appPage } from '../src/page.js';
+import { shellPath } from './shell.js';
 
 const hours = Array.from({ length: 48 }, (_, i) => `2026-11-13T${String(i % 24).padStart(2, '0')}:00`);
 const forecast = {
@@ -131,9 +132,8 @@ describe('services widget finds the project folder', () => {
   const { join } = require('node:path');
   const windows = process.platform === 'win32';
   const run = (home) => {
-    const shell = windows ? Bun.spawnSync(['git', 'var', 'GIT_SHELL_PATH']).stdout.toString().trim() : 'sh';
     const command = 'PATH=/usr/bin:/bin\n' + SERVICES_CMD;
-    const sh = Bun.spawnSync([shell, '-c', command], {
+    const sh = Bun.spawnSync([shellPath('sh'), '-c', command], {
       env: { ...process.env, HOME: home.replaceAll('\\', '/') }, cwd: home,
     });
     expect(sh.exitCode).toBe(0);
