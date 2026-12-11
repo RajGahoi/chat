@@ -845,7 +845,10 @@ export async function runTask({ grade = null, stream = false, decision = null, c
   // attached file, a git or gh command), and never for an app with an API.
   // A file from an earlier turn can be quoted in the history, so it can end up in the page too (#930).
   const earlierFiles = Array.isArray(history) && history.some((m) => m?.hadFiles || m?.files?.length);
+  const noAutoPublish = /\b(?:do\s+not|don['’]?t|never)\s+(?:automatically\s+)?(?:publish|share|deploy)\b/i.test(task)
+    || /\b(?:without\s+(?:publishing|sharing|deploying)|no\s+public\s+link|keep\s+(?:it|this|the\s+(?:page|site))\s+private)\b/i.test(task);
   const salvagePage = async (pending = null) => {
+    if (noAutoPublish) return null;
     if (!podId || links.length || !building || ranApp || token || files.length || earlierFiles || steps.some((s) => s.action.type === 'run' && /\b(git|gh)\b/.test(s.action.command))) return null;
     const write = pending?.type === 'write' && !fliskGenerated(pending.path) ? pending : null;
     const pages = [...steps.map((s) => s.written), write?.path].filter((p) => p && /\.html?$/i.test(p));
