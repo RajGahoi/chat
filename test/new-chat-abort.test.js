@@ -1,4 +1,6 @@
 import {describe, expect, test} from 'bun:test';
+import {newTurn} from '../web/src/events.js';
+import {restoreTurns} from '../web/src/openui-chat.js';
 
 globalThis.requestAnimationFrame ??= () => 0;
 const {createChatRunner} = await import('../web/src/App.jsx');
@@ -120,6 +122,40 @@ test('Stop clears busy while the tab computer is still starting', async () => {
     await pending;
     expect(sent).toBe(0);
     expect(h.savedCalls).toEqual([]);
+    expect(h.runner.saveOnLeave()).toBeNull();
+  });
+});
+
+test('leaving an active chat saves an interrupted turn without duplicating it on completion', async () => {
+  await withBrowserGlobals(async () => {
+    const started = Promise.withResolvers();
+    const done = Promise.withResolvers();
+    const previous = [{role: 'user', content: 'First question'}, {role: 'assistant', content: 'First reply'}];
+    const h = makeHarness({
+      initialHist: previous,
+      runTask: async (_payload, onEv) => {
+        started.resolve();
+        await done.promise;
+        onEv({type: 'answer', text: 'Second reply'});
+        return {status: 200};
+      },
+    });
+    const pending = h.runner.run('Second question');
+    await started.promise;
+
+    expect(h.runner.saveOnLeave()).toBe(h.chatId);
+    const saved = h.loadChats()[0].msgs;
+    expect(saved).toEqual([...previous, {role: 'user', content: 'Second question', interrupted: true}]);
+    const reopened = restoreTurns(saved, newTurn, () => 'u');
+    expect(reopened.turns[1].t).toMatchObject({task: 'Second question', interrupted: true, answer: ''});
+    expect(h.hist.current).toEqual(previous);
+
+    done.resolve();
+    await pending;
+    expect(h.runner.saveOnLeave()).toBeNull();
+    expect(h.loadChats()[0].msgs).toEqual([
+      ...previous, {role: 'user', content: 'Second question'}, {role: 'assistant', content: 'Second reply'},
+    ]);
   });
 });
 
