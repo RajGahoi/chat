@@ -14,7 +14,7 @@ import {useHotkeys} from '@astryxdesign/core/hooks';
 import {Kbd} from '@astryxdesign/core/Kbd';
 import {createStaticSource} from '@astryxdesign/core/Typeahead';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {chatLabel, groupChats, quoteText, withSaved, fitChats, cleanState, renameChat, togglePin, duplicateChat, restoreChat} from './chat-store.js';
+import {chatLabel, groupChats, quoteText, withSaved, fitChats, cleanState, renameChat, togglePin, duplicateChat, restoreChat, publishedPageLink} from './chat-store.js';
 import {useToast} from '@astryxdesign/core/Toast';
 import {Brand} from './Brand.jsx';
 import {Oracle} from './Oracle.jsx';
@@ -556,12 +556,14 @@ export function createChatRunner(deps) {
     // The history is a conversation in order: a retried older turn already has its place in it, so nothing is appended.
     if (!older) {
       const reply = shownText(t);
+      const publishedPage = publishedPageLink(t.link);
+      const hasResult = !!(reply || publishedPage);
       // A retried newest turn replaces its old answer, so a reopened chat does not bring the rejected one back. A retry
       // that gave nothing keeps what was there.
       const kept = opts.reuse && before !== hist.current;
-      if (kept && reply) hist.current = before.slice();
+      if (kept && hasResult) hist.current = before.slice();
       const hadFiles = sendFiles.length > 0 || before.some((x) => x.hadFiles);
-      if (!kept || reply) hist.current.push({role: 'user', content: task, ...(ctx ? {ctx} : {}), ...(hadFiles ? {hadFiles} : {}), ...own});
+      if (!kept || hasResult) hist.current.push({role: 'user', content: task, ...(ctx ? {ctx} : {}), ...(hadFiles ? {hadFiles} : {}), ...(publishedPage ? {publishedPage} : {}), ...own});
       if (reply) hist.current.push({role: 'assistant', content: capAnswer(reply), ...(hasUi(reply) ? {uid} : {}), ...own});
     }
     persist(runChatId); roll();

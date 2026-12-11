@@ -6,6 +6,16 @@ import {hasUi, plainAnswer} from '../../src/openui-text.js';
 
 export const MAX_CHATS = 30;
 
+export function publishedPageLink(value, origin = globalThis.location?.origin) {
+  if (!origin || typeof value !== 'string') return '';
+  try {
+    const url = new URL(value);
+    return url.origin === origin && /^\/s\/[a-f0-9]{16}$/.test(url.pathname) ? origin + url.pathname : '';
+  } catch {
+    return '';
+  }
+}
+
 // What the sidebar shows: the name the person typed, else the title taken from the first message.
 export const chatLabel = (c) => String((c && (c.name || c.title)) || '').trim() || 'Untitled';
 

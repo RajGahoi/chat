@@ -17,7 +17,7 @@ const mod = {merge: (a, b) => a + '\n' + b, loginInstructions: ({current}) => '\
 const LOGIN = {runner: 'https://inference.test/ai-login', name: 'Mine'};
 const FREE = {free: true};
 
-function harness({hist = [], reply = 'ok', sel = FREE, patch = 'a = TextContent("fixed")', status = 200} = {}) {
+function harness({hist = [], reply = 'ok', sel = FREE, patch = 'a = TextContent("fixed")', status = 200, published} = {}) {
   const h = {turns: [], busy: false, sel, store: [], sent: [], asked: [], fixes: [], notes: [], hist: {current: hist}, reply};
   h.runner = createChatRunner({
     hist: h.hist, memo: {current: {text: '', n: 0}}, ctl: {current: null}, longCtl: {current: []}, runSeq: {current: 0}, chatIdRef: {current: 'c1'}, readerRef: {current: null},
@@ -26,7 +26,14 @@ function harness({hist = [], reply = 'ok', sel = FREE, patch = 'a = TextContent(
     setChatId: () => {}, setLimit: () => {}, setPanel: () => {}, setNavOpen: () => {}, setChats: () => {},
     loadChats: () => h.store, saveChats: (all) => { h.store = JSON.parse(JSON.stringify(all)); }, vaultReady: Promise.resolve(), markEngaged: () => {}, podOk: () => false,
     loadOpenUI: async () => mod,
-    runTask: async (p, onEv) => { h.sent.push(p); if (status === 200) onEv({type: 'answer', text: h.reply}); return {status, body: {}}; },
+    runTask: async (p, onEv) => {
+      h.sent.push(p);
+      if (status === 200) {
+        if (published) onEv({type: 'output', published});
+        if (h.reply) onEv({type: 'answer', text: h.reply});
+      }
+      return {status, body: {}};
+    },
     runWithLogin: async (m, messages, onEv) => { h.asked.push(messages); onEv({type: 'delta', text: h.reply}); return {status: 200}; },
     fixUi: async (body) => { h.fixes.push(body); return patch; },
   });
@@ -65,6 +72,31 @@ describe('helpers', () => {
   test('the server gets form values and never saved state', () => {
     expect(serverMsgs([{role: 'user', content: 'a', ctx: 'b', ui: {0: 1}, uid: 'u'}])).toEqual([{role: 'user', content: 'a\nb'}]);
     expect(serverMsgs([{role: 'user', content: 'a', hadFiles: true}])).toEqual([{role: 'user', content: 'a', hadFiles: true}]);
+  });
+});
+
+describe('saved published pages', () => {
+  test.each(['Your page is up.', ''])('restores a publication with reply %p', async (reply) => {
+    const published = location.origin + '/s/a32958e5740a7e3d';
+    const h = harness({published, reply});
+    await h.runner.run('Build a page');
+    const saved = h.store[0].msgs;
+    expect(saved[0]).toMatchObject({role: 'user', content: 'Build a page', publishedPage: published});
+    expect(restoreTurns(saved, newTurn, () => 'u1').turns[0].t.link).toBe(published);
+    expect(serverMsgs(saved)).toEqual([
+      {role: 'user', content: 'Build a page'},
+      ...(reply ? [{role: 'assistant', content: reply}] : []),
+    ]);
+  });
+
+  test('restores legacy text without claiming it was published in the turn', () => {
+    const url = location.origin + '/s/a32958e5740a7e3d';
+    const msgs = [{role: 'user', content: 'link?'}, {role: 'assistant', content: url}];
+    expect(restoreTurns(msgs, newTurn, () => 'u1').turns[0].t).toMatchObject({answer: url, link: ''});
+    for (const publishedPage of ['https://other.test/s/a32958e5740a7e3d', location.origin + '/elsewhere', 'javascript:example']) {
+      const invalid = [{...msgs[0], publishedPage}, msgs[1]];
+      expect(restoreTurns(invalid, newTurn, () => 'u1').turns[0].t.link).toBe('');
+    }
   });
 });
 
