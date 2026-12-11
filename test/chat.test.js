@@ -982,6 +982,21 @@ describe('step budget', () => {
       return { ...r, published, events };
     };
 
+    for (const [task, end] of [
+      ['Build a counter page but do not publish it', '{"run":"ls"}'],
+      ['Build a counter page and keep it private', { error: 'limit reached', kind: 'limit' }],
+      ['Build a counter page, don’t publish it', new Error('boom')],
+      ['Build a counter page without publishing it', '{"say":"Almost done."}'],
+    ]) {
+      test(`an unfinished page respects the request: ${task}`, async () => {
+        const r = await run([...writes, end], { task });
+        expect(r.published).toHaveLength(0);
+        expect(r.links).toEqual([]);
+        expect(r.events.some((event) => event.type === 'pod_stopped')).toBe(true);
+        if (typeof end !== 'string') expect(r.error).toBeTruthy();
+      });
+    }
+
     test('a chat with a file attached earlier is not published on its own (#930)', async () => {
       const r = await run([...writes, '{"run":"ls"}'], { history: [{ role: 'user', content: 'read my notes', hadFiles: true }, { role: 'assistant', content: 'Done.' }] });
       expect(r.published).toHaveLength(0);
