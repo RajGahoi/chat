@@ -1,3 +1,5 @@
+import {shopStateOf} from '../web/src/shop-store.js';
+import {serverMsgs, loginMessages} from '../web/src/ai-login.js';
 import {describe, expect, test} from 'bun:test';
 import {newTurn} from '../web/src/events.js';
 import {restoreTurns} from '../web/src/openui-chat.js';
@@ -323,4 +325,41 @@ describe('an unsent attachment (#911)', () => {
       expect(files).toEqual([]);
     });
   });
+});
+
+test('search and directions reopen in request order without entering either model history', async () => {
+  const model = [{role: 'user', content: 'Six times seven?'}, {role: 'assistant', content: '42'}];
+  const h = makeHarness({initialHist: model});
+  const search = h.runner.startConnector('search the web for flights');
+  const route = h.runner.startConnector('directions from Ljubljana to Bled by bike');
+  const map = '**57.2 km** [Open on the map](https://maps.flisk.si/)';
+  const results = '[Flights](https://example.org/shop/1234567890abcdef)';
+  await route({ok: true, text: map});
+  expect(h.loadChats()[0].msgs.map((m) => m.content)).toEqual([...model.map((m) => m.content), 'directions from Ljubljana to Bled by bike', map]);
+  await search({ok: true, text: results});
+  const {msgs, turns} = restoreTurns(h.loadChats()[0].msgs, newTurn, () => 'id');
+  expect(turns.map((x) => x.t.answer)).toEqual(['42', results, map]);
+  expect(shopStateOf(msgs)).toBe('');
+  expect(serverMsgs(msgs)).toEqual(model);
+  expect(loginMessages(msgs, 'next')).toEqual([...model, {role: 'user', content: 'next'}]);
+});
+
+test('connector history skips failures, pending approvals and late replies in a new chat', async () => {
+  const h = makeHarness();
+  await h.runner.startConnector('search')({ok: false, text: 'offline'});
+  await h.runner.startConnector('search')({ok: true, pending: {id: 'secret'}, text: 'approve'});
+  expect(h.hist.current).toEqual([]);
+  const finish = h.runner.startConnector('directions');
+  h.runner.newChat();
+  await finish({ok: true, text: 'old route'});
+  expect(h.hist.current).toEqual([]);
+  expect(h.savedCalls).toEqual([]);
+});
+
+test('a standalone connector supplies the sidebar title and keeps a long route intact', async () => {
+  const h = makeHarness();
+  const task = 'directions from Ljubljana to Bled by bike';
+  const text = 'Turn left. '.repeat(500) + '[Map](https://maps.flisk.si/)';
+  await h.runner.startConnector(task)({ok: true, text});
+  expect(h.loadChats()[0]).toMatchObject({title: task, msgs: [{content: task}, {content: text}]});
 });
