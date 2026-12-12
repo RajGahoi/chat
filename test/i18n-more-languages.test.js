@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
+import { chromium } from 'playwright';
 import { DE } from '../src/i18n-de.js';
 import { UK, UK_PATTERNS, ukScript } from '../src/i18n-uk.js';
 import { NL, NL_PATTERNS, nlScript } from '../src/i18n-nl.js';
@@ -8,7 +10,7 @@ import { ES, ES_PATTERNS, esScript } from '../src/i18n-es.js';
 import { DA, DA_PATTERNS, daScript } from '../src/i18n-da.js';
 import { TR, TR_PATTERNS, trScript } from '../src/i18n-tr.js';
 import { wantsAsian } from '../src/i18n-script.js';
-import { chatPage } from '../src/app-page.js';
+import { appAsset, chatPage } from '../src/app-page.js';
 import worker from '../src/index.js';
 
 const LANGS = [
@@ -85,3 +87,53 @@ test('tr: the page-drawing progress lines are translated, not left in English', 
     expect(TR[k]).not.toBe(k);
   }
 });
+
+
+const executablePath = process.env.CHROMIUM_PATH || chromium.executablePath();
+test.skipIf(!existsSync(executablePath) || !existsSync(new URL('../web/dist/app.js', import.meta.url)))(
+  'Arabic language link leaves the sidebar collapse button clickable at desktop and mobile widths',
+  async () => {
+    const browser = await chromium.launch({ executablePath });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.route('**/*', async (route) => {
+        const url = new URL(route.request().url());
+        if (url.hostname === 'localhost') {
+          if (url.pathname === '/ar/') {
+            return route.fulfill({ contentType: 'text/html', body: chatPage({ login: 'ada', lang: 'ar', theme: 'ivory' }) });
+          }
+          const asset = appAsset(url.pathname);
+          if (asset) {
+            return route.fulfill({
+              contentType: asset.headers.get('content-type'),
+              body: Buffer.from(await asset.arrayBuffer()),
+            });
+          }
+        }
+        return route.fulfill({ json: {} });
+      });
+      await page.goto('http://localhost/ar/');
+      const sidebarButton = page.locator('button[aria-label="طي الشريط الجانبي"],button[aria-label="Collapse sidebar"]');
+      await sidebarButton.first().waitFor();
+      for (const width of [1280, 768, 375]) {
+        await page.setViewportSize({ width, height: 800 });
+        const layout = await page.locator('#langsw').evaluate((link) => {
+          const box = link.getBoundingClientRect();
+          const button = document.querySelector('button[aria-label="طي الشريط الجانبي"],button[aria-label="Collapse sidebar"]');
+          const rect = button?.getBoundingClientRect();
+          const visible = rect && rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth;
+          return {
+            height: box.height,
+            linkClickable: link.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
+            sidebarHits: visible ? [0.25, 0.5, 0.75, 0.9].map((part) =>
+              button.contains(document.elementFromPoint(rect.x + part * rect.width, rect.y + part * rect.height))) : null,
+          };
+        });
+        if (width === 1280 || layout.sidebarHits) expect(layout.sidebarHits).toEqual([true, true, true, true]);
+        expect(layout.linkClickable).toBe(true);
+        expect(layout.height).toBeGreaterThanOrEqual(24);
+      }
+    } finally { await browser.close(); }
+  },
+  90000,
+);
