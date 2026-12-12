@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
+import { chromium } from 'playwright';
 import { DE } from '../src/i18n-de.js';
 import { UK, UK_PATTERNS, ukScript } from '../src/i18n-uk.js';
 import { NL, NL_PATTERNS, nlScript } from '../src/i18n-nl.js';
@@ -8,7 +10,7 @@ import { ES, ES_PATTERNS, esScript } from '../src/i18n-es.js';
 import { DA, DA_PATTERNS, daScript } from '../src/i18n-da.js';
 import { TR, TR_PATTERNS, trScript } from '../src/i18n-tr.js';
 import { wantsAsian } from '../src/i18n-script.js';
-import { chatPage } from '../src/app-page.js';
+import { appAsset, chatPage } from '../src/app-page.js';
 import worker from '../src/index.js';
 
 const LANGS = [
@@ -85,3 +87,60 @@ test('tr: the page-drawing progress lines are translated, not left in English', 
     expect(TR[k]).not.toBe(k);
   }
 });
+
+
+const shortcutBrowser = process.env.CHROMIUM_PATH || chromium.executablePath();
+for (const [lang, platform, chord, left, right] of [
+  ['ja', 'MacIntel', 'コマンド + シフト + O', '左矢印', '右矢印'],
+  ['ja', 'Win32', 'コントロール + シフト + O', '左矢印', '右矢印'],
+  ['zh', 'Linux x86_64', '控制键 + Shift 键 + O', '左箭头', '右箭头'],
+  ['hi', 'Win32', 'कंट्रोल + शिफ़्ट + O', 'बायाँ तीर', 'दायाँ तीर'],
+]) {
+  test.skipIf(!existsSync(shortcutBrowser) || !existsSync(new URL('../web/dist/app.js', import.meta.url)))(
+    `shortcut labels follow the ${lang} locale and ${platform} platform`,
+    async () => {
+      const browser = await chromium.launch({executablePath: shortcutBrowser});
+      try {
+        const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+        await page.addInitScript((platform) => {
+          Object.defineProperty(navigator, 'platform', {get: () => platform});
+          Object.defineProperty(navigator, 'userAgentData', {
+            get: () => ({platform: platform === 'MacIntel' ? 'macOS' : platform === 'Win32' ? 'Windows' : 'Linux'}),
+          });
+        }, platform);
+        await page.route('**/*', async (route) => {
+          const url = new URL(route.request().url());
+          if (url.hostname === 'localhost') {
+            if (url.pathname === '/' + lang + '/') {
+              return route.fulfill({contentType: 'text/html', body: chatPage({login: 'tester', lang, theme: 'ivory'})});
+            }
+            const asset = appAsset(url.pathname);
+            if (asset) return route.fulfill({
+              contentType: asset.headers.get('content-type'),
+              body: Buffer.from(await asset.arrayBuffer()),
+            });
+          }
+          return route.fulfill({json: {}});
+        });
+        await page.goto('http://localhost/' + lang + '/');
+        const shortcut = page.locator('.astryx-kbd').filter({hasText: /O$/}).first();
+        await shortcut.waitFor();
+        expect(await shortcut.getAttribute('aria-label')).toBe(chord);
+        expect((await shortcut.textContent()).startsWith(platform === 'MacIntel' ? '⌘' : 'Ctrl')).toBe(true);
+        await page.evaluate(() => {
+          for (const [id, label] of [['left-kbd', 'Left arrow'], ['right-kbd', 'Right arrow'], ['ordinary-label', 'Control + O']]) {
+            const element = document.createElement('span');
+            if (id !== 'ordinary-label') element.className = 'astryx-kbd';
+            element.id = id;
+            element.setAttribute('aria-label', label);
+            document.body.append(element);
+          }
+        });
+        expect(await page.locator('#left-kbd').getAttribute('aria-label')).toBe(left);
+        expect(await page.locator('#right-kbd').getAttribute('aria-label')).toBe(right);
+        expect(await page.locator('#ordinary-label').getAttribute('aria-label')).toBe('Control + O');
+      } finally { await browser.close(); }
+    },
+    60000,
+  );
+}
