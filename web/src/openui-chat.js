@@ -1,6 +1,6 @@
 // Pure helpers for answers that carry an interface: buttons, saved state, merging and correction (docs/adr/0004).
 import {MAX_PROGRAM, splitUi, hasUi, joinAnswer, plainAnswer, lastProgram} from '../../src/openui-text.js';
-import {cleanState} from './chat-store.js';
+import {cleanState, publishedPageLink} from './chat-store.js';
 
 const CTX = 'context and form values = ';
 
@@ -90,7 +90,7 @@ export function restoreTurns(msgs, newTurn, newId) {
     let a = linked[i + 1]?.role === 'assistant' ? linked[i + 1] : null;
     if (a && !a.uid && hasUi(a.content)) a = linked[i + 1] = {...a, uid: newId()};
     turns.push({old: true, ...(m.own || a?.own ? {own: true} : {}), ...(m.ctx ? {ctx: m.ctx, fromUi: true} : {}), ...(a?.uid ? {uid: a.uid, ...(a.ui ? {ui: a.ui} : {})} : {}),
-      task: m.content, files: [], t: {...newTurn(m.content), answer: a ? a.content : '', ...(m.interrupted && !a ? {interrupted: true} : {}), status: 'Done'}});
+      task: m.content, files: [], t: {...newTurn(m.content), answer: a ? a.content : '', link: publishedPageLink(m.publishedPage), ...(m.interrupted && !a ? {interrupted: true} : {}), status: 'Done'}});
   }
   return {msgs: linked, turns};
 }
