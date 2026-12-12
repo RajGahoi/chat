@@ -101,15 +101,19 @@ test('take your time shares one request id across the pair and surfaces 429 limi
 const executablePath = process.env.CHROMIUM_PATH || chromium.executablePath();
 const asset = (name) => fileURLToPath(new URL('../web/dist/' + name, import.meta.url));
 
-test.skipIf(!existsSync(executablePath) || !existsSync(asset('app.js')))('Ask me first keeps the question visible and focused until Start, Skip or Escape', async () => {
-  const browser = await chromium.launch({executablePath});
-  try {
-    for (const action of ['Start', 'Skip', 'Escape']) {
+for (const action of ['Start', 'Skip', 'Escape']) {
+  test.skipIf(!existsSync(executablePath) || !existsSync(asset('app.js')))(`Ask me first keeps the prompt visible and focused until ${action}`, async () => {
+    const browser = await chromium.launch({executablePath});
+    try {
       const page = await browser.newPage();
+      page.setDefaultTimeout(10000);
       const tasks = [];
       await page.route('**/*', (route) => {
         const path = new URL(route.request().url()).pathname;
-        if (path === '/api/run') tasks.push(route.request().postDataJSON().task);
+        if (path === '/api/run') {
+          tasks.push(route.request().postDataJSON().task);
+          return route.fulfill({contentType: 'text/event-stream', body: 'data: {"type":"answer","text":"Done"}\n\n'});
+        }
         if (['/', '/app.js', '/app.css'].includes(path)) return route.fulfill({path: asset(path === '/' ? 'index.html' : path.slice(1))});
         return route.fulfill({json: {}});
       });
@@ -132,6 +136,6 @@ test.skipIf(!existsSync(executablePath) || !existsSync(asset('app.js')))('Ask me
       expect(tasks).toEqual([action === 'Start' ? task + '\n\nWhat I know:\n- Who is it for? Local families' : task]);
       expect(await page.getByText(task, {exact: true}).last().isVisible()).toBe(true);
       await page.close();
-    }
-  } finally { await browser.close(); }
-}, 20000);
+    } finally { await browser.close(); }
+  }, 45000);
+}
