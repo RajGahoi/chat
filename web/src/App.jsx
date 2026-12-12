@@ -402,6 +402,7 @@ export function createChatRunner(deps) {
     const id = chatIdRef.current;
     const slot = {role: 'user', content: task, connector: true, connectorPending: true};
     hist.current.push(slot);
+    if (pendingTurn?.id === id && pendingTurn.controller === ctl.current) pendingTurn.following.push(slot);
     return async (result) => {
       await vaultReady;
       const at = hist.current.indexOf(slot);
@@ -410,8 +411,8 @@ export function createChatRunner(deps) {
         hist.current.splice(at, 1);
         return;
       }
-      hist.current.splice(at, 1, {role: 'user', content: task, connector: true},
-        {role: 'assistant', content: result.text, connector: true});
+      delete slot.connectorPending;
+      hist.current.splice(at + 1, 0, {role: 'assistant', content: result.text, connector: true});
       persist(id);
     };
   };
@@ -421,11 +422,18 @@ export function createChatRunner(deps) {
     clearTimeout(saveTimer); saveTimer = null;
     if (loadChats().some((c) => c.id === chatIdRef.current)) persist(chatIdRef.current);
   };
+  // A connector may finish before the model turn that preceded it.
+  const modelPosition = (msgs, pending) => {
+    const at = pending ? msgs.findIndex((m) => pending.following.includes(m)) : -1;
+    return at < 0 ? msgs.length : at;
+  };
   const saveOnLeave = () => {
     flush();
     const id = chatIdRef.current;
     if (pendingTurn?.id !== id || pendingTurn.controller !== ctl.current || pendingTurn.controller.signal.aborted) return null;
-    return persist(id, [...hist.current, pendingTurn.message]) ? id : null;
+    const msgs = hist.current.slice();
+    msgs.splice(modelPosition(msgs, pendingTurn), 0, pendingTurn.message);
+    return persist(id, msgs) ? id : null;
   };
   const saveState = (uid, i, state) => {
     const clean = cleanState(state);
@@ -512,8 +520,8 @@ export function createChatRunner(deps) {
     setTurns((all) => (opts.reuse ? all.map((x, i) => (i === idx && x.task === task ? {...x, ...meta, ...(sel.runner ? {own: true} : {}), ui: undefined, fixed: false} : x)) : [...all.map((x) => (x.t && x.t.shopAsk ? {...x, t: {...x.t, shopAsk: null}} : x)), {task, files: sendFiles.map((f) => f.name), t, ...meta, ...(sel.runner ? {own: true} : {})}]));
     setLimit(null); setRunAt(idx); setBusy(true);
     ctl.current = ac;
-    pendingTurn = opts.reuse ? null : {
-      id: runChatId, controller: ac,
+    const pending = pendingTurn = opts.reuse ? null : {
+      id: runChatId, controller: ac, following: [],
       message: {role: 'user', content: task, interrupted: true, ...(ctx ? {ctx} : {}),
         ...(sendFiles.length > 0 || before.some((x) => x.hadFiles) ? {hadFiles: true} : {}), ...(sel.runner ? {own: true} : {})},
     };
@@ -580,9 +588,11 @@ export function createChatRunner(deps) {
       const kept = opts.reuse && before !== hist.current;
       if (kept && reply) hist.current = before.slice();
       const hadFiles = sendFiles.length > 0 || before.some((x) => x.hadFiles);
-      if (!kept || reply) hist.current.push({role: 'user', content: task, ...(ctx ? {ctx} : {}), ...(hadFiles ? {hadFiles} : {}), ...own});
-      if (reply) hist.current.push({role: 'assistant', content: capAnswer(reply), ...(hasUi(reply) ? {uid} : {}), ...own});
+      const at = modelPosition(hist.current, pending);
+      if (!kept || reply) hist.current.splice(at, 0, {role: 'user', content: task, ...(ctx ? {ctx} : {}), ...(hadFiles ? {hadFiles} : {}), ...own});
+      if (reply) hist.current.splice(at + 1, 0, {role: 'assistant', content: capAnswer(reply), ...(hasUi(reply) ? {uid} : {}), ...own});
     }
+    if (pendingTurn === pending) pendingTurn = null;
     persist(runChatId); roll();
   };
   // A button inside an answer. The turn of a login keeps its words with a login.

@@ -363,3 +363,27 @@ test('a standalone connector supplies the sidebar title and keeps a long route i
   await h.runner.startConnector(task)({ok: true, text});
   expect(h.loadChats()[0]).toMatchObject({title: task, msgs: [{content: task}, {content: text}]});
 });
+
+test('a search completed during an earlier model turn reopens after the model answer', async () => {
+  await withBrowserGlobals(async () => {
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const h = makeHarness({runTask: async (_payload, onEvent) => {
+      started.resolve();
+      await finish.promise;
+      onEvent({type: 'answer', text: '42'});
+      return {status: 200};
+    }});
+    const run = h.runner.run('Six times seven?');
+    await started.promise;
+    await h.runner.startConnector('search the web for flights')({ok: true, text: 'Flights'});
+    const id = h.runner.saveOnLeave();
+    expect(h.loadChats().find((c) => c.id === id).msgs.map((m) => m.content))
+      .toEqual(['Six times seven?', 'search the web for flights', 'Flights']);
+    finish.resolve();
+    await run;
+    const {turns} = restoreTurns(h.loadChats()[0].msgs, newTurn, () => 'id');
+    expect(turns.map(({task, t}) => [task, t.answer]))
+      .toEqual([['Six times seven?', '42'], ['search the web for flights', 'Flights']]);
+  });
+});
