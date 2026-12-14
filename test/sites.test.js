@@ -116,6 +116,13 @@ describe('the page is safe and honest', () => {
     expect(html).toContain('Add your phone number here');
   });
 
+  test('a portfolio with a name and no bio renders a placeholder and no invented claims (#842)', () => {
+    const html = renderSite(cleanSite({ layout: 'portfolio', title: 'Lena Park' }));
+    expect(html).toContain('Add a short bio here');
+    expect(html).not.toContain('200 weddings');
+    expect(html).not.toContain('Portland');
+  });
+
   test('an unknown layout or a missing title is refused', () => {
     expect(cleanSite({ layout: 'shop', title: 'X' })).toBeNull();
     expect(cleanSite({ layout: 'landing' })).toBeNull();

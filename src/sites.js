@@ -32,9 +32,9 @@ const DEFAULTS = {
 // What the model is told, added to its instructions.
 export const SITE_HELP = `{"site": {"layout": "landing", "look": "<cinematic|editorial>", "accent": "<flisk|graphite|midnight|forest>", "photo": "<what the hero photo shows, one sentence, a real scene, no text in it>", "title": "<name>", "tagline": "<one line>", "about": "<2-3 sentences>", ...}}
 "cinematic" is a black page with a full-screen photo (food, venues, products, launches); "editorial" is a ruled paper page (portfolios, studios, services, price lists).
-Extra fields per layout (all optional, short words, only what the user gave or plain sensible text; never invent a phone number, email or street address, chat adds "Add your ... here" lines itself):
+Extra fields per layout (all optional, short words, only what the user gave or plain sensible text; never invent a phone number, email, street address, city/location, career/client numbers, or package details; chat adds "Add your ... here" lines itself):
 - landing: "button": "<call to action>", "features": [{"title": "", "text": ""}] (3 to 6)
-- portfolio: "skills": ["..."], "projects": [{"title": "", "text": "", "tag": ""}]
+- portfolio: "skills": ["..."], "projects": [{"title": "", "text": "", "tag": ""}] (if no bio was given, leave "about" empty so "Add a short bio here" is shown)
 - menu: "sections": [{"name": "Breakfast", "items": [{"name": "", "price": "", "text": ""}]}], "hours": ["Mon-Fri 8:00-18:00"]
 - event: "when": "", "where": "<venue or city>", "button": "", "schedule": [{"time": "", "title": "", "text": ""}], "speakers": [{"name": "", "text": ""}]
 - prices: "plans": [{"name": "", "price": "", "per": "month", "features": [""], "best": true}], "faq": [{"q": "", "a": ""}]`;
@@ -163,8 +163,9 @@ function parts(s) {
     if (s.features.length) out.push(['What you get', 'Made with care', rows(s.features.map((c) => ({ t: c.title, x: c.text })))]);
   }
   if (s.layout === 'portfolio') {
+    const bio = lead || '<p class="lead">Add a short bio here</p>';
     const tags = s.skills.length ? `<ul class="tags">${s.skills.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
-    if (lead || tags) out.push(['About', s.tagline || s.title, lead + tags]);
+    out.push(['About', s.tagline || s.title, bio + tags]);
     if (s.projects.length)
       out.push(['Selected work', 'Work', `<div class="grid">${s.projects.map((c, i) => `<div class="cell"><span class="n">${esc(c.tag || pad(i))}</span>${c.title ? `<h3>${esc(c.title)}</h3>` : ''}${c.text ? `<p>${esc(c.text)}</p>` : ''}</div>`).join('')}</div>`]);
   }
