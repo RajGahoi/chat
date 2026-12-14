@@ -116,6 +116,14 @@ describe('the page is safe and honest', () => {
     expect(html).toContain('Add your phone number here');
   });
 
+  test('an event with one schedule row renders only that row and no invented times (#840)', () => {
+    const html = renderSite(cleanSite({ layout: 'event', title: 'Sam & Priya', when: 'Saturday 14 March 2027, 4:30 pm', where: 'Lakeside Pavilion', schedule: [{ time: '4:30 pm', title: 'Ceremony', text: 'Join us by the lake.' }] }));
+    expect(html).toContain('4:30 pm');
+    expect(html).toContain('Ceremony');
+    expect(html).not.toContain('6:00 pm');
+    expect(html).not.toContain('7:30 pm');
+  });
+
   test('an unknown layout or a missing title is refused', () => {
     expect(cleanSite({ layout: 'shop', title: 'X' })).toBeNull();
     expect(cleanSite({ layout: 'landing' })).toBeNull();
