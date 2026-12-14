@@ -242,6 +242,7 @@ async function adminRuns(request, env) {
 }
 
 // A site a task made (limit: a layout page with its photo may be bigger): stored as one HTML file, linked by an unguessable id, kept 7 days, the oldest dropped over 5.
+export const WARN_SITE_BYTES = 300_000;
 export async function publishSite(env, login, content, origin, limit = MAX_SITE_BYTES) {
   const bytes = new TextEncoder().encode(String(content)).length;
   if (!/<html|<!doctype|<body|<h1|<div/i.test(content)) return { error: 'that file is not an HTML page' };
@@ -250,7 +251,9 @@ export async function publishSite(env, login, content, origin, limit = MAX_SITE_
   await env.DB.prepare('INSERT INTO sites (id, login, html, created) VALUES (?, ?, ?, ?)').bind(id, login, content, new Date().toISOString()).run();
   // Shops share the table (ids "shop-..."); they are counted and dropped on their own, never here.
   await env.DB.prepare("DELETE FROM sites WHERE login = ? AND id NOT LIKE 'shop-%' AND id NOT IN (SELECT id FROM sites WHERE login = ? AND id NOT LIKE 'shop-%' ORDER BY created DESC LIMIT ?)").bind(login, login, SITES_PER_LOGIN).run();
-  return { url: `${(env.APP_ORIGIN || origin).replace(/\/$/, '')}/s/${id}` };
+  const url = `${(env.APP_ORIGIN || origin).replace(/\/$/, '')}/s/${id}`;
+  const warning = bytes > WARN_SITE_BYTES ? `the page is ${Math.round(bytes / 1024)} KB (over 300 KB): consider shrinking or externalizing large inlined images` : undefined;
+  return warning ? { url, warning } : { url };
 }
 
 // A shop (src/shop.js): the cleaned spec as JSON in the sites table under the id "shop-<hex>", so there is no new table. Kept 7 days
