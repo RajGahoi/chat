@@ -29,6 +29,19 @@ describe('a site written as separate files is published as one page', () => {
     expect(r.missing).toEqual(['styles.css']);
   });
 
+  test('root-absolute /styles.css and /app.js next to the page are inlined; missing ones are reported (#936)', async () => {
+    const html = '<html><head><link rel="stylesheet" href="/styles.css"></head><body><h1>Quiz</h1><script src="/app.js"></script></body></html>';
+    const r = await inlineLocal(html, '~/site/index.html', disk({ '~/site/styles.css': 'h1{color:blue}', '~/site/app.js': 'initQuiz()' }));
+    expect(r.missing).toEqual([]);
+    expect(r.html).toContain('<style>\nh1{color:blue}\n</style>');
+    expect(r.html).toContain('<script>\ninitQuiz()\n</script>');
+    expect(r.html).not.toContain('href="/styles.css"');
+    expect(r.html).not.toContain('src="/app.js"');
+
+    const miss = await inlineLocal(html, '~/site/index.html', disk({}));
+    expect(miss.missing).toEqual(['/styles.css', '/app.js']);
+  });
+
   test('a picture next to the page goes into it, so the published page shows it (2026-11-15: cat.jpg was left behind)', async () => {
     const read = async (path) => (path === '~/site/cat.jpg' ? { status: 200, data: { encoding: 'base64', content: '/9j/4AAQ\nSkZJRg==' } } : path === '~/site/mark.svg' ? { status: 200, data: { encoding: 'utf8', content: '<svg xmlns="http://www.w3.org/2000/svg"/>' } } : { error: `No such file: ${path}` });
     const html = '<body><img src="cat.jpg" alt="A cat taking a mirror selfie"><img alt="mark" src=\'./mark.svg\'><img src="https://example.com/a.png"><img src="data:image/png;base64,AAAA"></body>';

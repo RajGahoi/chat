@@ -51,7 +51,7 @@ function firstObject(s, start) {
 // separate files) is bundled here: each stylesheet <link> and <script src> that names a file next to the page is
 // replaced by that file's text. Links to other sites, to / paths and to data: stay as they are.
 const IMAGE_TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml' };
-const LOCAL = (href) => href && !/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href);
+const LOCAL = (href) => href && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href);
 const attr = (tag, name) => tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))?.slice(1).find((v) => v != null);
 export async function inlineLocal(html, pagePath, read) {
   const dir = String(pagePath).includes('/') ? String(pagePath).replace(/\/[^/]*$/, '/') : '';
@@ -59,7 +59,7 @@ export async function inlineLocal(html, pagePath, read) {
   const missing = [];
   const deferred = [];
   const load = async (href) => {
-    const path = dir + href.replace(/^\.\//, '').replace(/[?#].*$/, '');
+    const path = dir + href.replace(/^(?:\.\/|\/)/, '').replace(/[?#].*$/, '');
     if (!files.has(path)) {
       const r = await read(path);
       files.set(path, r.error || r.data?.encoding !== 'utf8' ? null : r.data.content);
@@ -70,7 +70,7 @@ export async function inlineLocal(html, pagePath, read) {
   // A picture next to the page (the model saved cat.jpg and wrote <img src="cat.jpg">) goes into the page as data:
   // a published page is one file, so a picture left beside it would show as a broken image.
   const picture = async (src) => {
-    const path = dir + src.replace(/^\.\//, '').replace(/[?#].*$/, '');
+    const path = dir + src.replace(/^(?:\.\/|\/)/, '').replace(/[?#].*$/, '');
     const type = IMAGE_TYPES[path.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]];
     const r = type ? await read(path) : { error: 'not a picture' };
     const content = r.error ? '' : r.data?.content;
