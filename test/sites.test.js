@@ -116,6 +116,11 @@ describe('the page is safe and honest', () => {
     expect(html).toContain('Add your phone number here');
   });
 
+  test('a menu item with no price renders a placeholder, not an invented number (#841)', () => {
+    const html = renderSite(cleanSite({ layout: 'menu', title: 'Bakery', sections: [{ name: 'Cakes', items: [{ name: 'Victoria Sponge', price: '' }] }] }));
+    expect(html).toContain('Add price here');
+  });
+
   test('an unknown layout or a missing title is refused', () => {
     expect(cleanSite({ layout: 'shop', title: 'X' })).toBeNull();
     expect(cleanSite({ layout: 'landing' })).toBeNull();
