@@ -447,7 +447,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
     setTurns((all) => (opts.reuse ? all : [...all.map((x) => (x.t && x.t.shopAsk ? {...x, t: {...x.t, shopAsk: null}} : x)), {task, files: sendFiles.map((f) => f.name), t}]));
     setLimit(null); setBusy(true);
     const ac = new AbortController(); ctl.current = ac;
-    const payload = {mode: m, pod: !!opts.pod, cat, task: opts.send || task, history: hist.current.slice(-6).map((x) => ({role: x.role, content: x.content})), askShop: true, shopState: shopStateOf(hist.current, location.origin), lang: task.length > 3 ? lang(task) : '', memo: memo.current.text, ui: window.__LANG === 'uk' ? 'uk' : '', providers: picked, files: sendFiles, ai: aiBlock(), ...(opts.plugin ? {plugin: opts.plugin} : {})};
+    const payload = {mode: opts.fast && m === 'chat' ? 'fast' : m, pod: !!opts.pod, cat, task: opts.send || task, history: hist.current.slice(-6).map((x) => ({role: x.role, content: x.content})), askShop: true, shopState: shopStateOf(hist.current, location.origin), lang: task.length > 3 ? lang(task) : '', memo: memo.current.text, ui: window.__LANG === 'uk' ? 'uk' : '', providers: picked, files: sendFiles, ai: aiBlock(), ...(opts.plugin ? {plugin: opts.plugin} : {})};
     if (opts.long && !opts.reuse) startLong(idx, payload);
     let res;
     try { res = await runTask(payload, (ev) => put(applyEv(t, ev)), ac.signal); }
@@ -703,7 +703,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
     if (!words && !files.length) { setValue(''); return; }
     const fs = files; setValue(''); setFiles([]);
     if (picked1 === 'ask') { setAsking({task: words, files: fs}); return; }
-    run(words, {files: fs, send: picked1 === 'long' ? undefined : frame(words, picked1), long: picked1 === 'long'}).catch(() => {});
+    run(words, {files: fs, send: picked1 === 'long' ? undefined : frame(words, picked1), long: picked1 === 'long', fast: picked1 === 'fast'}).catch(() => {});
   };
   const startAsked = (answers) => { const a = asking; setAsking(null); if (a) run(a.task, {files: a.files, send: frame(a.task, 'ask', answers)}).catch(() => {}); };
   const skipAsked = () => startAsked([]);

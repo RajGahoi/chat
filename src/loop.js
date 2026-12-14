@@ -506,7 +506,7 @@ export async function runTask({ grade = null, stream = false, decision = null, c
   // The kind the person picked in the + menu or the Build / Create mode. What they type is a description of that thing, however vague
   // ("something cool"), so it is never drawn as a picture and the model is told what was picked.
   const picked = BUILD_KINDS[String(kind || '').toLowerCase()] || '';
-  const system = taskPrompt({ task, maxSteps, modelName, github, origin, note: note + modeNote(mode, maxSteps) + (picked ? `\nThe person picked "${picked}" in the chat, so what they type describes ${picked}, even if it is vague. Make it now and publish it; do not draw a picture instead and do not ask what they meant.` : ''), lang, memo });
+  const system = taskPrompt({ task, maxSteps, modelName, github, origin, mode, note: note + modeNote(mode, maxSteps) + (mode === 'fast' ? '\nQuick answer mode is on: answer directly in one "say" action. Do not use a computer (no run, write, or read) and do not write a multi-section research report. If the user wants a deeper look, end with one short line offering to switch to Take your time.' : '') + (picked ? `\nThe person picked "${picked}" in the chat, so what they type describes ${picked}, even if it is vague. Make it now and publish it; do not draw a picture instead and do not ask what they meant.` : ''), lang, memo });
   const token = github?.token || '';
   const building = asksToBuild(task, history);
   const analysis = asksAnalysis(task);
