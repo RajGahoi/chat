@@ -490,7 +490,7 @@ const SCAFFOLD = /\bflisk\s+create\b|flisk\.sh\/install\.sh/;
 
 // Kinds picked in the chat that make something other than a picture: the name is what the model is told.
 export const BUILD_KINDS = { website: 'a website to build', build: 'a website, app or system to build', app: 'a small app to build', system: 'a system to build' };
-export async function runTask({ grade = null, stream = false, decision = null, classify = null, task, history = [], github = undefined, origin = 'https://chat.flisk.si', model, computer, publish, publishShop = null, askShop = false, shopState = '', photo = async () => '', saveImage = null, ocrText = null, plugin = '', track = {}, saveVideo = async () => ({ error: 'videos are not set up here' }), lookupFacts = null, mode = 'chat', search = null, fetchImpl = fetch, citable = null, maps = null, order = [], files = [], vision = false, modelName = '', note = '', lang = '', kind = '', memo = '', emit = () => {}, maxSteps = MAX_STEPS, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export async function runTask({ grade = null, stream = false, inBrowser = false, decision = null, classify = null, task, history = [], github = undefined, origin = 'https://chat.flisk.si', model, computer, publish, publishShop = null, askShop = false, shopState = '', photo = async () => '', saveImage = null, ocrText = null, plugin = '', track = {}, saveVideo = async () => ({ error: 'videos are not set up here' }), lookupFacts = null, mode = 'chat', search = null, fetchImpl = fetch, citable = null, maps = null, order = [], files = [], vision = false, modelName = '', note = '', lang = '', kind = '', memo = '', emit = () => {}, maxSteps = MAX_STEPS, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const wantsOcr = (plugin === 'studio.ocr' || !!parseOcrCommand(task)) && files.some((f) => f.image || isPdfFile(f));
   const where = files.length ? `\n\nThe user attached ${files.length} file(s), already on the computer in the current folder: ${files.map((f) => f.path).join(', ')}. Use them.` : '';
   // A model that sees images gets the attached pictures themselves, not only the file on the computer.
@@ -1008,13 +1008,17 @@ export async function runTask({ grade = null, stream = false, decision = null, c
           shown = { video: made.url };
         }
       } else if (action.type === 'system') {
-        emit({ type: 'system_plan', title: action.spec.title, services: action.spec.services.map((x) => x.name) });
-        const made = await makeSystem({ computer, podId, spec: action.spec, emit });
-        shown = made.error ? { error: made.error } : { exitCode: 0, stdout: made.summary, stderr: '' };
-        // The app runs on a computer that stops with the answer unless it is shared (see the nudge above).
-        if (!made.error) {
-          startedServer = ranApp = builtSystem = stats.system = true;
-          appPort = made.web;
+        if (inBrowser) {
+          shown = { error: 'this in-browser computer has no network, so "system" cannot run here: make one self-contained page with "site" or "write" index.html (inline CSS and JS) and "publish" it' };
+        } else {
+          emit({ type: 'system_plan', title: action.spec.title, services: action.spec.services.map((x) => x.name) });
+          const made = await makeSystem({ computer, podId, spec: action.spec, emit });
+          shown = made.error ? { error: made.error } : { exitCode: 0, stdout: made.summary, stderr: '' };
+          // The app runs on a computer that stops with the answer unless it is shared (see the nudge above).
+          if (!made.error) {
+            startedServer = ranApp = builtSystem = stats.system = true;
+            appPort = made.web;
+          }
         }
       } else if (action.type === 'share') {
         emit({ type: 'share', port: action.spec.port });
