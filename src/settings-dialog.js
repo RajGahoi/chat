@@ -100,6 +100,7 @@ ${row(t('API key'), t('The key is encrypted before it is stored and never shown 
   };
   const tile = (u) => {
     const left = Math.max(0, u.limit - u.used), name = (USAGE_NAMES[u.key] || [u.key])[0];
+    if (u.unavailable) return `<div class="sd-tile"><div><p class="sd-tl">${t(name)}</p><p class="sd-ts">${t('Usage is not available right now.')}</p></div></div>`;
     return `<div class="sd-tile"><div><p class="sd-tl">${t(name)}</p><p class="sd-tv"><b>${left}</b> <span>${t('left of')} ${u.limit}</span></p><p class="sd-ts">${u.used} ${t('used today')}</p></div>${ring(u)}</div>`;
   };
   // Bars of the last days, with the daily limit as a dashed line (the pictures: the one allowance chat keeps a history for).
@@ -236,7 +237,7 @@ function settingsClient() {
   };
   var open = function (sec, from, flash) {
     if (!root) build();
-    if (!root.hidden) { show(sec, flash); return; }
+    if (!root.hidden) { void show(sec, flash); return; }
     opener = from || document.activeElement;
     root.setAttribute('data-sd', dark() ? 'dark' : 'light');
     box.setAttribute('aria-busy', 'true');
@@ -245,7 +246,7 @@ function settingsClient() {
     inerted = [];
     Array.prototype.forEach.call(document.body.children, function (n) { if (n !== root && !n.inert && !/^(SCRIPT|STYLE|LINK)$/.test(n.tagName)) { n.inert = true; inerted.push(n); } });
     box.focus();
-    show(sec, flash);
+    void show(sec, flash);
   };
   var close = function () {
     if (!root || root.hidden) return;
@@ -314,7 +315,7 @@ function settingsClient() {
     fetch(f.action, { method: 'POST', body: new FormData(f), credentials: 'same-origin', headers: { accept: 'application/json' } })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return [r.ok, j]; }); })
       .then(function (res) {
-        if (res[0]) { show(section, res[1].flash || 'saved'); return; }
+        if (res[0]) { void show(section, res[1].flash || 'saved'); return; }
         done(); err.textContent = (w.whyfmt || '{why}').replace('{why}', res[1].error || w.neterr); err.hidden = false;
       }).catch(function () { done(); err.textContent = w.neterr; err.hidden = false; });
   };

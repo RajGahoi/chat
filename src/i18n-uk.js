@@ -4,6 +4,12 @@
 import { langScript } from './i18n-script.js';
 
 export const UK = {
+  'Drawing a landing page': 'Створюю посадкову сторінку',
+  'Drawing a portfolio page': 'Створюю сторінку портфоліо',
+  'Drawing a menu page': 'Створюю сторінку меню',
+  'Drawing an event page': 'Створюю сторінку події',
+  'Drawing a pricing page': 'Створюю сторінку з цінами',
+  'Drawing a page': 'Створюю сторінку',
   "Flisk Chat": "Flisk Chat",
   "The free AI has used its free share for now, so a free backup model answers. To skip the wait, use your own key (Claude, OpenAI or OpenRouter): Choose the AI, then Add my API key.": "Безкоштовний ШІ наразі вичерпав свою безкоштовну квоту, тому відповідає резервна безкоштовна модель. Щоб не чекати, використай свій ключ (Claude, OpenAI або OpenRouter): обери ШІ, а потім натисни Додати мій API-ключ.",
   "The free AI is resting after a limit, using a free backup model": "Безкоштовний ШІ відпочиває після ліміту, тимчасово працює резервна безкоштовна модель",
@@ -306,6 +312,7 @@ export const UK = {
   "Sample products until a public Thor store is connected. Connecting works on your own shops only.": "Зразкові товари, доки не підключено публічний магазин Thor. Підключення працює лише для твоїх власних магазинів.",
   "that is not a shop id": "це не ID магазину",
   "Could not reach Chat. Check your connection and try again.": "Не вдалося звернутися до Chat. Перевір з’єднання і спробуй ще раз.",
+  "Voice talk cannot use your AI login. Choose another AI.": "Голосова розмова не може використовувати твій вхід до ШІ. Обери інший ШІ.",
   "Close settings": "Закрити налаштування",
   "Search settings": "Пошук у налаштуваннях",
   "Settings sections": "Розділи налаштувань",
@@ -460,6 +467,7 @@ export const UK = {
   "Tap anything to read what it does, without running it": "Натисни будь-що, щоб прочитати, що це робить, без запуску",
   "Explain mode: tap any dashed control to read what it does. Nothing will run.": "Режим пояснень: натисни будь-який пунктирний елемент керування, щоб прочитати, що він робить. Нічого не запуститься.",
   "Tap anywhere to close": "Натисни будь-де, щоб закрити",
+  "Click anywhere or press Esc to close": "Клацни будь-де або натисни Esc, щоб закрити",
   "What this does": "Що це робить",
   "Light": "Світла",
   "Dark": "Темна",
@@ -828,6 +836,7 @@ export const UK = {
 };
 
 export const UK_PATTERNS = [
+  [/^Look of the page: (.+)$/, (m) => `Вигляд сторінки: ${{ earth: 'Земля', light: 'Світла', dark: 'Темна', system: 'Системна' }[String(m[1]).toLowerCase()] || m[1]}`],
   [/^Good (morning|afternoon|evening), (.+)$/, (m) => `${{ morning: "Доброго ранку", afternoon: "Добрий день", evening: "Добрий вечір" }[m[1]]}, ${m[2]}`],
   [/^Good (morning|afternoon|evening)$/, (m) => ({ morning: "Доброго ранку", afternoon: "Добрий день", evening: "Добрий вечір" })[m[1]]],
   [/^Tap to try: (.+)$/, (m) => `Натисни, щоб спробувати: ${window.__t(m[1])}`],

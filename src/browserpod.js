@@ -51,6 +51,8 @@ export function browserComputer(send, { callMs = CALL_MS, wait = (ms) => new Pro
     });
   return {
     computer: {
+      // No network: Flisk cannot be installed there, so a system of services is never tried on it.
+      offline: true,
       start: () => call('start'),
       run: (_id, command) => call('run', { command: String(command) }),
       write: (_id, path, content) => call('write', { path: String(path), content: String(content) }),
@@ -77,10 +79,12 @@ export function browserComputer(send, { callMs = CALL_MS, wait = (ms) => new Pro
   };
 }
 
-// One task over one socket. The first message is the task ({ task, history, files, ai, pod: { engine, python } }); after that the page only sends
-// pod_reply messages. gate(body) -> { refuse: { status, ... } } or { model, maxSteps, modelName, vision }.
+// One task over one socket. The first message is the task ({ task, history, files, ai, genui, fromUi, pod: { engine, python } }); after that the page only sends
+// pod_reply messages. gate(body) -> { refuse: { status, ... } } or { model, free, maxSteps, modelName, vision }.
+// genui: true asks for interfaces in the answer. fromUi needs nothing here: a task over the socket never gets a GitHub token.
 // socket: { send(text), close(), addEventListener('message' | 'close' | 'error', fn) }.
-export function runOverSocket(socket, { gate, origin, publish, publishShop = null, photo, saveImage = null, saveVideo, fetchImpl = fetch, callMs, wait, run = runTask, lookupFacts = null }) {
+// onResult(result) sees a finished task (for traces), unless the tab closed and cut it short.
+export function runOverSocket(socket, { gate, origin, publish, loadSite, publishShop = null, photo, saveImage = null, saveVideo, fetchImpl = fetch, callMs, wait, run = runTask, lookupFacts = null, search = null, webRead = null, uiTools = null, onResult = null }) {
   const send = (e) => {
     try {
       socket.send(JSON.stringify(e));
@@ -88,6 +92,7 @@ export function runOverSocket(socket, { gate, origin, publish, publishShop = nul
   };
   const pod = browserComputer(send, { callMs, wait });
   let started = false;
+  let reported;
   let finish;
   const done = new Promise((r) => (finish = r));
   const end = () => {
@@ -126,7 +131,11 @@ export function runOverSocket(socket, { gate, origin, publish, publishShop = nul
       }
       // A closed tab cannot run anything: stop asking the model too.
       const model = async (messages) => (pod.closed ? { error: 'the browser tab closed', kind: 'other' } : ok.model(messages));
-      const r = await run({ mode: cleanMode(msg.mode), inBrowser: true, search: (q) => searchWeb(q, { fetch: fetchImpl }), lookupFacts, task, history: msg.history, origin, model, maxSteps: ok.maxSteps, computer: pod.computer, fetchImpl, files: cleanFiles(msg.files), vision: ok.vision, modelName: ok.modelName, note: noteFor(msg.pod), publish, publishShop, photo, saveImage, saveVideo, emit: send, ...(wait ? { wait } : {}) });
+      const tools = msg.genui === true && uiTools ? await uiTools(task, msg.history, !!ok.free) : [];
+      const genui = msg.genui === true ? { free: !!ok.free, ...(tools.length ? { tools } : {}) } : null;
+      const r = await run({ mode: cleanMode(msg.mode), search: search ?? ((q) => searchWeb(q, { fetch: fetchImpl })), lookupFacts, webRead, task, genui, history: msg.history, origin, model, maxSteps: ok.maxSteps, computer: pod.computer, fetchImpl, files: cleanFiles(msg.files), vision: ok.vision, modelName: ok.modelName, note: noteFor(msg.pod), publish, publishShop, loadSite, photo, saveImage, saveVideo, emit: send, ...(wait ? { wait } : {}) });
+      // Started before 'done': the page may close the socket on it, and the job must still wait for this.
+      if (onResult && !pod.closed) reported = Promise.resolve(r).then(onResult).catch(() => {});
       send({ type: 'done', ms: r.ms, error: r.error });
     } catch (e) {
       send({ type: 'error', error: String(e?.message || e).slice(0, 200) });
@@ -138,5 +147,5 @@ export function runOverSocket(socket, { gate, origin, publish, publishShop = nul
     } catch {}
     end();
   });
-  return done;
+  return done.then(() => reported);
 }

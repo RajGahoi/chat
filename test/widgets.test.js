@@ -3,6 +3,7 @@ import { WIDGETS, parseWidget, widgetPrompt } from '../src/widgets.js';
 import { parseAction, runTask } from '../src/loop.js';
 import { SYSTEM } from '../src/prompt.js';
 import { appPage } from '../src/page.js';
+import { shellPath } from './shell.js';
 
 const hours = Array.from({ length: 48 }, (_, i) => `2026-11-13T${String(i % 24).padStart(2, '0')}:00`);
 const forecast = {
@@ -46,6 +47,23 @@ describe('widgets registry', () => {
     expect(r.summary).toContain('2026-11-19: Partly cloudy, high 9°C, low 2°C, rain 45%');
     expect((await WIDGETS.weather.run({ place: 'Nowhereville', units: 'c' }, { fetch: fakeFetch })).error).toContain('Nowhereville');
     expect(calls.some((c) => c.includes('fahrenheit'))).toBe(false);
+  });
+  test('weather: a Cyrillic place name is looked up in Ukrainian, the same as the voice path', async () => {
+    // Open-Meteo only knows "Львів" when asked in Ukrainian; with language=en the widget said "could not find" (gateway on found it).
+    const seen = [];
+    const ukFetch = async (url) => {
+      const u = new URL(String(url));
+      if (u.host === 'geocoding-api.open-meteo.com') {
+        seen.push(u.searchParams.get('language'));
+        const hit = u.searchParams.get('language') === 'uk' && u.searchParams.get('name') === 'Львів';
+        return Response.json(hit ? { results: [{ name: 'Львів', admin1: 'Львівська область', country: 'Україна', latitude: 49.84, longitude: 24.03 }] } : {});
+      }
+      return Response.json(forecast);
+    };
+    const r = await WIDGETS.weather.run({ place: 'Львів', units: 'c' }, { fetch: ukFetch });
+    expect(r.error).toBeUndefined();
+    expect(r.data.place).toBe('Львів, Львівська область, Україна');
+    expect(seen).toEqual(['uk']);
   });
   test('chart: area type, source and up to six series', () => {
     const series = Array.from({ length: 8 }, (_, i) => ({ name: 's' + i, values: [1, 2] }));
@@ -112,30 +130,35 @@ describe('services widget finds the project folder', () => {
   const { mkdtempSync, mkdirSync, writeFileSync, realpathSync } = require('node:fs');
   const { tmpdir } = require('node:os');
   const { join } = require('node:path');
-  const run = (home, bin) => {
-    const sh = Bun.spawnSync(['sh', '-c', SERVICES_CMD], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home }, cwd: home });
-    return sh.stdout.toString().trim();
+  const windows = process.platform === 'win32';
+  const run = (home) => {
+    const command = 'PATH=/usr/bin:/bin\n' + SERVICES_CMD;
+    const sh = Bun.spawnSync([shellPath('sh'), '-c', command], {
+      env: { ...process.env, HOME: home.replaceAll('\\', '/') }, cwd: home,
+    });
+    expect(sh.exitCode).toBe(0);
+    return realpathSync(sh.stdout.toString().trim());
   };
   // A fake flisk that answers with the folder it was started in, as the real one only sees the project from inside it.
   const fakeFlisk = (bin) => {
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, 'flisk'), '#!/bin/sh\npwd\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'flisk'), `#!/bin/sh\npwd${windows ? ' -W' : ''}\n`, { mode: 0o755 });
   };
   test('runs flisk status in ~/app, not in the home folder', () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'home-')));
     mkdirSync(join(home, 'app', 'api'), { recursive: true });
     writeFileSync(join(home, 'app', 'api', 'service.json'), '{}');
     fakeFlisk(join(home, '.local', 'bin'));
-    expect(run(home, '/nonexistent').endsWith('/app')).toBe(true);
+    expect(run(home)).toBe(join(home, 'app'));
   });
   test('finds another project folder under home, and falls back to home when there is none', () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'home-')));
     fakeFlisk(join(home, '.local', 'bin'));
     mkdirSync(join(home, 'shop', '.flisk'), { recursive: true });
-    expect(run(home, '/nonexistent').endsWith('/shop')).toBe(true);
+    expect(run(home)).toBe(join(home, 'shop'));
     const empty = realpathSync(mkdtempSync(join(tmpdir(), 'home-')));
     fakeFlisk(join(empty, '.local', 'bin'));
-    expect(run(empty, '/nonexistent')).toBe(empty);
+    expect(run(empty)).toBe(empty);
   });
   test('the widget runs that command', async () => {
     const seen = [];
@@ -160,9 +183,11 @@ describe('dayout widget (maps.flisk.si)', () => {
   test('calls maps through the binding, draws safe links and tells the model the picks', async () => {
     let asked = '';
     const maps = async (u) => ((asked = u), Response.json(API));
-    const { input } = parseWidget({ kind: 'dayout', near: 'Breda', kids: [3, 7], date: '2026-12-05' });
+    // The date must be within 60 days of today (cleanDayout), so the test uses tomorrow instead of a fixed day.
+    const day = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const { input } = parseWidget({ kind: 'dayout', near: 'Breda', kids: [3, 7], date: day });
     const r = await WIDGETS.dayout.run(input, { fetch: () => { throw new Error('public fetch'); }, maps });
-    expect(asked).toBe('https://maps.flisk.si/api/dayout?near=Breda&adults=2&km=25&limit=8&date=2026-12-05&kids=3%2C7');
+    expect(asked).toBe(`https://maps.flisk.si/api/dayout?near=Breda&adults=2&km=25&limit=8&date=${day}&kids=3%2C7`);
     await WIDGETS.dayout.run({ ...input, indoor: true }, { maps });
     expect(asked).toEndWith('&indoor=true');
     expect(r.data.places[1].map).toBe('');
