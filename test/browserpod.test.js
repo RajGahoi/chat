@@ -1,4 +1,5 @@
-import { runTask } from '../src/loop.js';
+import { cleanSite } from '../src/sites.js';
+import { runTask, withSiteSpec } from '../src/loop.js';
 // A task on the computer in the visitor's own browser: chat thinks, the page (here a stand-in) answers the computer calls.
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -319,11 +320,39 @@ test('an offline computer never tries a system, and a failed publish is said pla
   const r = await runTask({ task: 'build a crm website', computer, model: async () => ({ text: replies[Math.min(i++, 2)] }), publish: async () => ({ url: 'x' }) });
   expect(ran).toEqual([]);
   expect(r.answer).toStartWith('Nothing was published');
+  expect(r.links).toEqual([]);
 });
 
-test('a socket run can load the earlier page', async () => {
-  const src = await Bun.file(new URL('../src/browserpod.js', import.meta.url)).text();
-  expect(src).toMatch(/await run\(\{[^\n]*\bloadSite\b/);
+test('an offline system request is refused before startup', async () => {
+  let starts = 0;
+  const computer = { offline: true, start: async () => { starts++; throw new Error('unexpected start'); } };
+  const system = { title: 'Directory', services: [{ name: 'contacts', does: 'contacts', fields: ['name'] }, { name: 'deals', does: 'deals', fields: ['title'] }] };
+  const seen = [];
+  const reply = scripted([JSON.stringify({ system }), '{"say":"I can make a demo."}']);
+  await runTask({ task: 'make a directory', computer, model: (messages) => {
+    seen.push(messages.at(-1).content);
+    return reply();
+  } });
+  expect(starts).toBe(0);
+  expect(seen[1]).toContain('self-contained index.html');
+});
+
+test('a socket edit loads the linked page and preserves its menu', async () => {
+  const s = fakeSocket(tab().page);
+  const spec = cleanSite({ layout: 'menu', title: 'Crumb', sections: [{ name: 'Bread', items: [{ name: 'Sourdough loaf', price: '£4' }] }] });
+  const model = scripted([JSON.stringify({ site: { layout: 'menu', title: 'Crumb', about: 'Cakes to order.' } }), '{"say":"Done"}']);
+  const gate = async () => ({ model, maxSteps: 5, modelName: 'The free AI', vision: false });
+  const pages = [];
+  const job = runOverSocket(s, {
+    gate, origin: ORIGIN,
+    loadSite: async (id) => id === '0123456789abcdef' ? withSiteSpec('<html><body></body></html>', spec) : '',
+    publish: async (html) => (pages.push(html), { url: ORIGIN + '/s/1111111111111111' }),
+  });
+  s.say({ type: 'task', task: 'Add cakes to order to the about section', history: [{ role: 'assistant', content: ORIGIN + '/s/0123456789abcdef' }], files: [] });
+  await job;
+  expect(pages).toHaveLength(1);
+  expect(pages[0]).toContain('Sourdough loaf');
+  expect(pages[0]).toContain('Cakes to order.');
 });
 
 test('a computer with no network is never ordered to build a system first', async () => {
