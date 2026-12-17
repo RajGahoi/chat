@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {newTurn, applyEv, liveText, pictures, wantsVoice} from '../web/src/events.js';
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-const app = read('web/src/App.jsx');
+const app = read('web/src/App.jsx').replace(/\r\n/g, '\n');
 const cards = read('web/src/Cards.jsx');
 const page = read('src/page.js');
 const built = read('src/app.generated.js'); // what / really serves
@@ -52,7 +52,8 @@ test('a reroute is shown as a model step, not a computer', () => {
 });
 
 test('a task stopped by sign-in is kept and runs once after it', () => {
-  const at401 = app.slice(app.indexOf('res.status === 401'), app.indexOf('res.status === 429'));
+  const i401 = app.indexOf('res.status === 401');
+  const at401 = app.slice(i401, app.indexOf('res.status === 429', i401));
   expect(at401).toContain("sessionStorage.setItem('chat_pending', String(task)");
   expect(at401).toContain("'chat_pending_files'");
   expect(app).toMatch(/if \(p && BOOT\.login\) run\(p, \{files:/);
@@ -94,17 +95,27 @@ test('closing the tab while a task runs asks first, as /classic does (#352)', ()
 
 test('screen readers hear the status and the answer; errors and limits are alerts (#353)', () => {
   expect(page).toContain('aria-live="polite"');
-  expect(app).toContain('aria-live="polite" aria-atomic="true" data-testid="turn-status">{liveText(turns, busy)}');
+  expect(app).toContain('aria-live="polite" aria-atomic="true" data-testid="turn-status"');
+  expect(app).toContain("asking ? 'A few quick questions: ' + asking.task : liveText(turns, busy)");
   expect(app).toContain('<Card role="alert"><VStack gap={2}>\n      <Text weight="semibold">{t.error.message}');
   expect(app).toContain('<Card role="alert"><VStack gap={2}>\n      <Heading level={4}>Daily limit reached');
   const turn = (t, extra) => ({task: 'x', files: [], t: {...newTurn('x'), ...t}, ...extra});
   expect(liveText([], false)).toBe('');
   expect(liveText([turn({status: 'Searching the web'})], true)).toBe('Searching the web…');
   expect(liveText([turn({status: 'Done', answer: 'Here it is.'})], false)).toBe('Answer ready: Here it is.');
-  expect(liveText([turn({status: 'Done', answer: 'y'.repeat(900)})], false).length).toBe('Answer ready: '.length + 300);
+  expect(liveText([turn({status: 'Done', answer: 'y'.repeat(900)})], false)).toBe('Answer ready.');
   expect(liveText([turn({error: {message: 'No', kind: 'busy'}})], false)).toBe('');
   // Opening an old chat from the list is not read out.
   expect(liveText([turn({status: 'Done', answer: 'old'}, {old: true})], false)).toBe('');
+});
+
+test('screen reader previews omit Markdown and stop at a sentence boundary (#702)', () => {
+  const announce = (answer) => liveText([{t: {...newTurn('x'), status: 'Done', answer}}], false);
+  expect(announce('1. **Pharmacy** near Tucson · [map](https://maps.flisk.si/?place=32,-110)'))
+    .toBe('Answer ready: Pharmacy near Tucson · map.');
+  const text = announce('**Drive 41.8 km to Ljubljana.**\n- Turn left.\n' + 'Continue north '.repeat(20));
+  expect(text).toBe('Answer ready: Drive 41.8 km to Ljubljana. Turn left.');
+  expect(text.length).toBeLessThanOrEqual(200);
 });
 
 test('a past chat can be deleted from the list, as on /classic (#355)', async () => {
@@ -144,8 +155,8 @@ test('the home page has one level-1 heading, as /classic does (#357)', () => {
   expect(app.match(/<Heading level=\{1\}/g) || []).toHaveLength(1);
   expect(app).toContain("'What shall we make today?'}</Heading>");
   // Once a chat has turns the greeting goes, and a hidden h1 names the chat; the two never show together.
-  expect(app).toContain('{!turns.length && (');
-  expect(app).toContain('{turns.length > 0 && <h1 className="sr-only">');
+  expect(app).toContain('{!turns.length && !asking && (');
+  expect(app).toContain('{(turns.length > 0 || asking) && <h1 className="sr-only">');
 });
 
 test('a ?voice=1 link opens voice talk on the first tap, as on /classic (#364)', () => {
@@ -160,12 +171,13 @@ test('a ?voice=1 link opens voice talk on the first tap, as on /classic (#364)',
   expect(built).toContain('Tap anywhere to start talking');
 });
 
-test('picking more files than there is room for says so, as on /classic (#365)', () => {
-  expect(page).toContain("'You can attach up to 3 files.'");
-  // Checked before anything is read, so it covers 5 files at once and a 4th when 3 are attached (room 0).
-  expect(app).toMatch(/const room = 3 - files\.length;[^\n]*\n\s*if \(list\.length > room\) setNotice\('You can attach up to 3 files\.'\);/);
-  expect(app).toContain("setNotice('Attached files can be 5 MB in all')");
-  expect(built).toContain('You can attach up to 3 files.');
+test('picking more files than there is room for says which were left out, as on /classic (#365, #648)', () => {
+  expect(page).toContain("'Left out '+left.join(', ')+' (3 files at most).'");
+  // Planned before anything is read, so it covers 5 files at once and a 4th when 3 are attached (room 0).
+  expect(app).toContain('const picked = Array.from(list)');
+  expect(app).toContain('planAttach(currentFiles.current, picked)');
+  expect(app).toContain('attachNotice({kept: got.map((x) => x.name), left, rejected: [...rejected, ...unread]})');
+  expect(built).toContain('Left out ');
 });
 
 test('videos, pictures and published pages can be downloaded, as on /classic (#354)', () => {
@@ -191,7 +203,7 @@ test('pictures in an answer are found for their Save picture buttons (#354)', ()
 test('the phone top bar keeps every button on screen at 320, 360 and 375 px (#358)', () => {
   const css = read('web/src/app.css');
   expect(css).toContain('@media (max-width:400px){.chat-head:has(.chat-head-end)');
-  expect(app).toContain('const tiny = useNarrow(340);');
+  expect(app).toContain('const tiny = useNarrow(420);');
   expect(app).toContain('{signIn && !tiny && <Button label="Start free with GitHub"');
   expect(app).toContain("...(signIn && tiny ? [{label: 'Start free with GitHub'");
   const qa = read('scripts/mobile-qa.mjs');

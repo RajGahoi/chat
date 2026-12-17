@@ -6,8 +6,14 @@ import { detectLang, resolveLang } from './lang.js';
 import { verifyLoginToken } from './login-token.js';
 import { githubAuthorizeUrl, githubLogin } from './auth.js';
 import { forgetGithubToken, loadGithubToken, saveGithubToken } from './github.js';
+import { loadLogins } from './ai-logins.js';
 import { forgetLinearKey, linearAuthorizeUrl, linearOauthDone, linearOauthOn, loadLinearKey, runConnector, saveLinearKey } from './connectors.js';
 import { THREE_SRC, TEXTURES } from './earth.js';
+import { cleanErrors, cleanPatch, fixMessages } from './openui-fix.js';
+import { MAX_PROGRAM, lastProgram } from './openui-text.js';
+import { UI_TOOLS, runUiTool } from './openui-tools.js';
+import { connectorTool, runConnectorTool, uiToolsFor } from './openui-connectors.js';
+import { uiTier } from './openui-prompt.js';
 import { fleetClient } from './fleet.js';
 import { BYO_STEPS, GITHUB_STEPS, cleanFiles, MAX_STEPS, MAX_TASK, runTask } from './loop.js';
 import { runWithAltText } from './alt-text.js';
@@ -16,10 +22,11 @@ import { lookup } from './lookup.js';
 import { cleanMode, formatResults, searchWeb } from './search.js';
 import { altTextForFiles, ocrForFiles, seeImages } from './see.js';
 import { answer as answerApi, BUILD_SYSTEM, GAME_SYSTEM, extractHtml } from './answer.js';
-import { KIT_CSS, withKit } from './kit.js';
+import { KIT_CSS, withKit, withLook } from './kit.js';
 import { previewHost } from './share.js';
 import { appAsset, chatPage, appCsp, embedCsp } from './app-page.js';
-import { appPage, cleanModels, DEFAULT_MODELS, messagePage, notFoundPage, PROVIDER_CARDS, PROVIDER_NAMES, settingsPanelHtml, THEME_IDS } from './page.js';
+import { trustedSubmit } from './link-submit.js';
+import { appPage, cleanModels, compactMessagePage, DEFAULT_MODELS, FAVICON_SVG, messagePage, notFoundPage, PROVIDER_CARDS, PROVIDER_NAMES, settingsPanelHtml, THEME_IDS } from './page.js';
 import { deleteSettings, loadSettings, saveSettings } from './keys.js';
 import { githubWebhook, reportLostReviews, REVIEWS_PER_DAY } from './review.js';
 import { runResult } from './run.js';
@@ -29,6 +36,7 @@ import { PHOTOS_PER_LOGIN, photoHistory, photosUsed, sitePhoto } from './photo.j
 import { pageShot } from './shot.js';
 import { ANON_DAYS, clearSession, isAnon, makeSession, newAnonLogin, readSession, safeEqual, sameOrigin } from './session.js';
 import { speakStream, MAX_SPEAK } from './tts.js';
+import { speakViaGateway } from './connectors-studio.js';
 import { sentenceSplitter, splitReply } from './talk-stream.js';
 import { COGITO_TYPE, cogitoStream, wantsCogito } from './cogito.js';
 const EARLY_EVENTS = new Set(['delta', 'thinking', 'sources']);
@@ -39,15 +47,33 @@ import { askedShop, attachPublicStore, handleShop } from './shop-route.js';
 import { MAX_SHOP_BYTES } from './shop.js';
 import { asksBuild, MAX_TALK_SENTENCES, spokenReply, talkMessages, talkReply, transcribe } from './voice.js';
 export * from './voice.js';
-import { runEvents, sendTrace } from './trace.js';
+import { buildOutcome, runEvents, sendTrace } from './trace.js';
 import { SHOPS_PER_LOGIN, usageOf, answeredModel, freeModelOpts, limitOf, overBurstLimit, overDailyLimit, overQuota, refundQuota, taskLimitBody } from './limits.js';
-import { thorDone, thorStart } from './connect-thor.js';
+import { thorDone, thorGatewayStart, thorGatewayStores, thorStart, thorStores } from './connect-thor.js';
 import { forgetAllConnectorGrants } from './connector-grants.js';
+import { approve as gatewayApprove, connections as gatewayConnections, gatewayOn, isConnected as gatewayIsConnected, revoke as gatewayRevoke, revokeAll as gatewayRevokeAll, usesGateway } from './connectors-gateway.js';
+import { connectGatewayPage } from './connect-generic.js';
+import { gatewayLookup, gatewayRead, gatewaySearchChat, viaGateway } from './web-search-gateway.js';
+
+// Web search, lookups and the web read: connectors.flisk.si for a signed-in visitor when the gateway is on (ADR 0108),
+// the in-chat path otherwise.
+const webCalls = (env, login, fetchImpl) => (viaGateway(env, login) ? {
+  search: (q) => gatewaySearchChat(env, login, q, fetchImpl),
+  lookupFacts: (q) => gatewayLookup(env, login, q, fetchImpl),
+  webRead: (u) => gatewayRead(env, login, u, fetchImpl),
+} : { search: (q) => searchWeb(q, { fetch: fetchImpl }), lookupFacts: (q) => lookup(q), webRead: null });
 export * from './limits.js';
+
+// The connector tools for one turn's instructions. The small core prompt takes none, so nothing is asked for it.
+const toolsForUi = async (env, { history, ...o }) => {
+  const current = lastProgram(Array.isArray(history) ? history.slice(-6).filter((m) => m && typeof m.content === 'string') : []);
+  if (uiTier({ task: o.task, current, free: o.free }) === 'core') return [];
+  return uiToolsFor({ env, current, ...o }).catch(() => []);
+};
 
 // RFC 9116 contact for security researchers, published at /.well-known/security.txt.
 const SECURITY_TXT = `Contact: https://github.com/flisk-sh/chat/security/advisories/new
-Expires: 2027-06-01T00:00:00Z
+Expires: 2027-12-01T00:00:00Z
 Preferred-Languages: en
 Canonical: https://chat.flisk.si/.well-known/security.txt
 `;
@@ -166,14 +192,14 @@ export function cspWithPod(pod, origin) {
   const ws = origin.replace(/^http/, 'ws');
   return SECURITY['content-security-policy'].replace("script-src 'unsafe-inline'", `script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: ${from} ${new URL('../cfworker2browser/', from).href}`).replace("connect-src 'self'", `connect-src 'self' ${ws} ${from}`) + `; worker-src blob: ${new URL('../cfworker2browser/', from).href}`;
 }
-const html = (body, status = 200, extra = {}) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...SECURITY, ...extra } });
+const html = (body, status = 200, extra = {}) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', vary: 'Accept-Encoding', ...SECURITY, ...extra } });
 // '2 tries, won 2 | 1 at0 o412 s520 a- x | 2 at800 o1190 s1290 a1450': for each ask of the voice, ms from the request
 // to its start (at), socket open (o), Microsoft's turn start (s) and first audio (a); x = it failed.
 export function voiceDesc(info = {}) {
   const asks = (info.asks || []).map((r, i) => `${i + 1}${r.kind ? ' ' + r.kind : ''} at${r.at ?? 0} o${r.o ?? '-'} s${r.s ?? '-'} a${r.a ?? '-'}${r.x ? ' x' : ''}`);
   return [`${info.tries || 1} tries${info.won ? `, won ${info.won}` : ''}`, ...asks].join(' | ');
 }
-const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+const json = (status, body, extraHeaders = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...extraHeaders } });
 const redirect = (location, extra = {}) => new Response(null, { status: 303, headers: { location, ...extra } });
 // A body bigger than the audio limit allows is refused before it is read, so a huge upload costs nothing.
 const MAX_BODY = 2_000_000;
@@ -253,6 +279,9 @@ export async function publishSite(env, login, content, origin, limit = MAX_SITE_
   return { url: `${(env.APP_ORIGIN || origin).replace(/\/$/, '')}/s/${id}` };
 }
 
+// The HTML of a page this person made, for a change to it; never another person's.
+export const ownSite = async (env, login, id) => (await env.DB.prepare('SELECT html FROM sites WHERE id = ? AND login = ?').bind(id, login).first())?.html || '';
+
 // A shop (src/shop.js): the cleaned spec as JSON in the sites table under the id "shop-<hex>", so there is no new table. Kept 7 days
 // (an open decision, see docs/shop.md), the oldest dropped over SHOPS_PER_LOGIN. The link is /shop/<hex>.
 export async function publishShop(env, login, spec, origin) {
@@ -319,19 +348,50 @@ export async function cleanPods(env, fetchImpl = fetch, now = new Date().toISOSt
   return { due: results.length, stopped };
 }
 
+const ANALYTICS_DAYS = 90;
+
+export async function cleanExpired(env, nowMs = Date.now(), batchLimit = 200) {
+  if (!env?.DB) return { sites: 0, videos: 0, images: 0, site_photos: 0, task_runs: 0, review_runs: 0, user_days: 0 };
+  const siteCutoff = new Date(nowMs - SITE_DAYS * 86400_000).toISOString();
+  const imageCutoff = new Date(nowMs - IMAGE_DAYS * 86400_000).toISOString();
+  const analyticsCutoff = new Date(nowMs - ANALYTICS_DAYS * 86400_000).toISOString();
+  const dayCutoff = analyticsCutoff.slice(0, 10);
+
+  const del = async (table, col, cutoff) => {
+    const res = await env.DB.prepare(
+      `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`
+    ).bind(cutoff, batchLimit).run();
+    return res?.meta?.changes ?? 0;
+  };
+
+  return {
+    sites: await del('sites', 'created', siteCutoff),
+    videos: await del('videos', 'created', siteCutoff),
+    images: await del('images', 'created', imageCutoff),
+    site_photos: await del('site_photos', 'day', dayCutoff),
+    task_runs: await del('task_runs', 'created', analyticsCutoff),
+    review_runs: await del('review_runs', 'created', analyticsCutoff),
+    user_days: await del('user_days', 'day', dayCutoff),
+  };
+}
+
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 // Serves the mp4 with byte ranges, which Safari needs to play a <video>.
 async function videoResponse(env, id, request) {
   const { results = [] } = await env.DB.prepare('SELECT part, data, created FROM videos WHERE id = ? ORDER BY part').bind(id).all();
   if (!results.length || Date.now() - Date.parse(results[0].created) > SITE_DAYS * 86400_000) return null;
+  const isHead = request.method === 'HEAD';
   const chunks = results.map((r) => unb64(r.data));
   const size = chunks.reduce((n, c) => n + c.length, 0);
-  const all = new Uint8Array(size);
-  let o = 0;
-  for (const c of chunks) {
-    all.set(c, o);
-    o += c.length;
+  let all = null;
+  if (!isHead) {
+    all = new Uint8Array(size);
+    let o = 0;
+    for (const c of chunks) {
+      all.set(c, o);
+      o += c.length;
+    }
   }
   const headers = { 'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex, nofollow' };
   const m = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '');
@@ -339,9 +399,9 @@ async function videoResponse(env, id, request) {
     let start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
     let end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
     if (start >= size || start > end) return new Response(null, { status: 416, headers: { ...headers, 'content-range': `bytes */${size}` } });
-    return new Response(all.slice(start, end + 1), { status: 206, headers: { ...headers, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': String(end - start + 1) } });
+    return new Response(isHead ? null : all.slice(start, end + 1), { status: 206, headers: { ...headers, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': String(end - start + 1) } });
   }
-  return new Response(all, { headers: { ...headers, 'content-length': String(size) } });
+  return new Response(isHead ? null : all, { headers: { ...headers, 'content-length': String(size) } });
 }
 
 // The page opens in its own sandbox (no cookies, no access to chat), with a bar saying who made it.
@@ -367,23 +427,42 @@ export function withStorageShim(html) {
   return STORAGE_SHIM + html;
 }
 
-function siteResponse(row) {
+async function bodyETag(body) {
+  const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : body;
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `"${hex}"`;
+}
+
+function revalidatableResponse(request, body, etag, headers) {
+  const match = request.headers.get('if-none-match')?.trim();
+  const tags = match?.match(/"[^"]*"/g);
+  const unchanged = match === '*' || tags?.includes(etag);
+  return new Response(unchanged ? null : body, {
+    status: unchanged ? 304 : 200,
+    headers: { ...headers, etag, vary: 'Accept-Encoding' },
+  });
+}
+
+let touchIconETag;
+
+async function siteResponse(request, row) {
   // One line that never wraps (a wrapped bar grew to 3 lines on a phone and sat over the page's bottom tabs), and it lets taps through
   // to the page below; only the report link takes taps.
-  const bar = `<div style="position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;background:#111;color:#eee;font:12px/16px ui-monospace,Menlo,monospace;padding:4px 10px;z-index:2147483647;pointer-events:none"><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Made with Flisk Chat by @${String(row.login).replace(/[^A-Za-z0-9-]/g, '')} · anyone can make a page here, so only enter what you would enter on any site</span><a style="color:#7ee787;flex:none;pointer-events:auto" href="https://github.com/flisk-sh/chat/issues/new?title=Report%20chat%20page%20${row.id}">report</a></div>`;
+  // A guest's login (anon-<16 hex>) is an internal id, so the bar names only signed-in authors (#584).
+  const by = isAnon(row.login) ? '' : ` by @${String(row.login).replace(/[^A-Za-z0-9-]/g, '')}`;
+  const bar = `<div style="position:fixed;left:0;right:0;bottom:0;display:flex;align-items:center;gap:10px;background:#111;color:#eee;font:12px/16px ui-monospace,Menlo,monospace;padding:4px 10px;z-index:2147483647;pointer-events:none"><span style="flex:1;min-width:0;overflow-wrap:anywhere">Made with Flisk Chat${by} · Avoid entering private information.</span><a style="color:#7ee787;flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;pointer-events:auto" href="https://github.com/flisk-sh/chat/issues/new?title=Report%20chat%20page%20${row.id}">report</a></div>`;
   // The bar is fixed to the bottom edge: leave room under the page so its last line is not hidden behind it.
-  const room = '<style>body{padding-bottom:40px!important}</style>';
+  const room = '<style>body{padding-bottom:80px!important}</style>';
   const page = withStorageShim(withKit(row.html));
   const body = /<\/body>/i.test(page) ? page.replace(/<\/body>/i, () => `${room}${bar}</body>`) : page + room + bar;
-  return new Response(body, {
-    headers: {
-      'content-type': 'text/html; charset=utf-8',
-      'content-security-policy': "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox; default-src 'unsafe-inline' data: blob:; connect-src 'none'",
-      'x-content-type-options': 'nosniff',
-      'x-robots-tag': 'noindex, nofollow',
-      'referrer-policy': 'no-referrer',
-      'cache-control': 'private, max-age=60',
-    },
+  return revalidatableResponse(request, body, await bodyETag(body), {
+    'content-type': 'text/html; charset=utf-8',
+    'content-security-policy': "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox; default-src 'unsafe-inline' data: blob:; connect-src 'none'",
+    'x-content-type-options': 'nosniff',
+    'x-robots-tag': 'noindex, nofollow',
+    'referrer-policy': 'no-referrer',
+    'cache-control': 'private, max-age=60',
   });
 }
 
@@ -395,7 +474,7 @@ export async function handle(request, env = {}, opts = {}) {
     url.protocol = 'https:';
     return Response.redirect(url.toString(), 301);
   }
-  if (request.method === 'HEAD' && !/^\/v\//.test(new URL(request.url).pathname)) {
+  if (request.method === 'HEAD' && !/^\/v\/[a-f0-9]{16}\.mp4\/?$/.test(url.pathname)) {
     const res = await handleRequest(new Request(request.url, { method: 'GET', headers: request.headers }), env, opts);
     return new Response(null, { status: res.status, headers: res.headers });
   }
@@ -417,7 +496,12 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
   }
 
   if (request.method === 'GET' && path === '/og.png') return new Response(OG_PNG, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
-  if (request.method === 'GET' && path === '/apple-touch-icon.png') return new Response(TOUCH_ICON_PNG, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
+  if (request.method === 'GET' && path === '/apple-touch-icon.png') {
+    touchIconETag ??= bodyETag(TOUCH_ICON_PNG);
+    return revalidatableResponse(request, TOUCH_ICON_PNG, await touchIconETag, {
+      'content-type': 'image/png', 'cache-control': 'public, max-age=86400',
+    });
+  }
   if (request.method === 'GET' && path.startsWith('/logo/')) {
     let host = '';
     try { host = decodeURIComponent(path.slice(6)).toLowerCase(); } catch {}
@@ -432,11 +516,12 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
     return new Response(null, { status: 404, headers: { 'cache-control': 'public, max-age=3600' } });
   }
   if ((request.method === 'GET' || request.method === 'HEAD') && path.startsWith('/_app/')) return appAsset(path) || new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
-  if (request.method === 'GET' && path === '/favicon.ico') return new Response(null, { status: 204, headers: { 'cache-control': 'public, max-age=86400' } });
-  if (request.method === 'GET' && path === '/robots.txt') return new Response('User-agent: *\nAllow: /$\nAllow: /ja/$\nAllow: /zh/$\nAllow: /hi/$\nAllow: /de/$\nAllow: /uk/$\nAllow: /nl/$\nAllow: /ar/$\nAllow: /fr/$\nAllow: /es/$\nDisallow: /s/\nDisallow: /v/\nDisallow: /i/\nDisallow: /api/\nSitemap: https://chat.flisk.si/sitemap.xml\n', { headers: { 'content-type': 'text/plain', 'cache-control': 'public, max-age=86400' } });
+  // Browsers and crawlers ask for /favicon.ico on their own: answer with the same chat bubble as the inline icon, not an empty 204 (#627).
+  if (request.method === 'GET' && path === '/favicon.ico') return new Response(FAVICON_SVG, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff' } });
+  if (request.method === 'GET' && path === '/robots.txt') return new Response('User-agent: *\nAllow: /$\nAllow: /ja/$\nAllow: /zh/$\nAllow: /hi/$\nAllow: /de/$\nAllow: /uk/$\nAllow: /nl/$\nAllow: /ar/$\nAllow: /fr/$\nAllow: /es/$\nAllow: /da/$\nAllow: /tr/$\nDisallow: /s/\nDisallow: /v/\nDisallow: /i/\nDisallow: /api/\nSitemap: https://chat.flisk.si/sitemap.xml\n', { headers: { 'content-type': 'text/plain', 'cache-control': 'public, max-age=86400' } });
   if (request.method === 'GET' && path === '/llms.txt') return new Response(LLMS_TXT, { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=86400' } });
   if (request.method === 'GET' && path === '/.well-known/security.txt') return new Response(SECURITY_TXT, { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=86400' } });
-  if (request.method === 'GET' && path === '/sitemap.xml') return new Response('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml"><url><loc>https://chat.flisk.si/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/ja/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/zh/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/hi/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/de/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/uk/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/nl/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/ar/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/fr/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/es/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url></urlset>', { headers: { 'content-type': 'application/xml', 'cache-control': 'public, max-age=86400' } });
+  if (request.method === 'GET' && path === '/sitemap.xml') return new Response('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml"><url><loc>https://chat.flisk.si/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/ja/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/zh/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/hi/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/de/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/uk/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/nl/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/ar/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/fr/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/es/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/da/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url><url><loc>https://chat.flisk.si/tr/</loc><xhtml:link rel="alternate" hreflang="en" href="https://chat.flisk.si/"/><xhtml:link rel="alternate" hreflang="ja" href="https://chat.flisk.si/ja/"/><xhtml:link rel="alternate" hreflang="zh" href="https://chat.flisk.si/zh/"/><xhtml:link rel="alternate" hreflang="hi" href="https://chat.flisk.si/hi/"/><xhtml:link rel="alternate" hreflang="de" href="https://chat.flisk.si/de/"/><xhtml:link rel="alternate" hreflang="uk" href="https://chat.flisk.si/uk/"/><xhtml:link rel="alternate" hreflang="nl" href="https://chat.flisk.si/nl/"/><xhtml:link rel="alternate" hreflang="ar" href="https://chat.flisk.si/ar/"/><xhtml:link rel="alternate" hreflang="fr" href="https://chat.flisk.si/fr/"/><xhtml:link rel="alternate" hreflang="es" href="https://chat.flisk.si/es/"/><xhtml:link rel="alternate" hreflang="da" href="https://chat.flisk.si/da/"/><xhtml:link rel="alternate" hreflang="tr" href="https://chat.flisk.si/tr/"/><xhtml:link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/"/></url></urlset>', { headers: { 'content-type': 'application/xml', 'cache-control': 'public, max-age=86400' } });
 
   // Is chat able to reach what it depends on? No sign-in, no secrets, only status codes.
   // Cached for 10 seconds per isolate (#165) so repeated checks make no extra outgoing requests.
@@ -446,21 +531,21 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
     }
     const probe = async (u, call = fetchImpl) => {
       try {
-        const r = await call(u, { method: 'GET', headers: { 'user-agent': 'flisk-chat-health' } });
+        const r = await call(u, { method: 'GET', headers: { 'user-agent': 'flisk-chat-health' }, signal: AbortSignal.timeout(5000) });
         const text = r.status >= 500 || r.status === 403 ? (await r.text()).slice(0, 120) : '';
-        return { status: r.status, ...(text ? { body: text } : {}) };
+        return { status: r.status, ok: r.status >= 200 && r.status < 300, ...(text ? { body: text } : {}) };
       } catch (e) {
         console.log('probe failed', String(e?.message || e));
-        return { status: 0, error: 'request failed' };
+        return { status: 0, ok: false, error: 'request failed' };
       }
     };
     const fleet = (env.FLEET_URL || 'https://fleet.flisk.si').replace(/\/$/, '');
     const inference = new URL(env.INFERENCE_URL || 'https://inference.flisk.si/v1/chat/completions').origin;
-    // Both probes at once (#165). A 4xx still proves the service answers (the probe sends no key); 0 or 5xx is down,
-    // and then the endpoint answers 503 so an uptime monitor alerts (#356).
-    const [f, i] = await Promise.all([probe(`${fleet}/v1/prices`), probe(`${inference}/v1/models`, env.INFERENCE ? (u, init) => env.INFERENCE.fetch(u, init) : fetchImpl)]);
-    const up = (p) => p.status >= 200 && p.status < 500;
-    const ok = up(f) && up(i);
+    // Both probes run at once (#165). Both must return 2xx to be considered healthy,
+    // and then the endpoint answers 503 so an uptime monitor alerts (#356). The probes send no key, so each uses a public
+    // address: inference's /v1/models always answers 401 without one (#633).
+    const [f, i] = await Promise.all([probe(`${fleet}/v1/prices`), probe(`${inference}/health`, env.INFERENCE ? (u, init) => env.INFERENCE.fetch(u, init) : fetchImpl)]);
+    const ok = f.ok && i.ok;
     const code = ok ? 200 : 503;
     const body = { ok, fleet: f, inference: i, checkedAt: new Date(now).toISOString() };
     healthCache = { at: now, result: { status: code, body } };
@@ -520,9 +605,10 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
         const r = await modelFrom(env, fetchImpl, resolveModel({ ai: 'wolf' }), freeModelOpts(env, 'x-bot', false))([{ role: 'system', content: game ? GAME_SYSTEM : BUILD_SYSTEM }, { role: 'user', content: fence(q, 'task') }]);
         const html = r.error ? '' : extractHtml(r.text);
         if (!html) return { error: r.error || 'the model sent no page' };
-        const made = await publishSite(env, 'x-bot', html, origin);
+        const page = withLook(html);
+        const made = await publishSite(env, 'x-bot', page, origin);
         // A picture of the page, so the post can show it and the link can go by DM. '' when screenshots are not set up or failed.
-        return made.url ? { ...made, image: await pageShot(env, html, { fetchImpl }).catch(() => '') } : made;
+        return made.url ? { ...made, image: await pageShot(env, withKit(page), { fetchImpl }).catch(() => '') } : made;
       },
       over: (scope, id, limit) => overDailyLimit(id, { cache: env.LIMIT_CACHE, limit, scope }),
       ask: (messages) => modelFrom(env, fetchImpl, resolveModel({ ai: 'wolf' }), freeModelOpts(env, 'x-bot', false))(messages),
@@ -531,7 +617,7 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
   if (request.method === 'POST' && path === '/github/run-result') return runResult(request, { ...env, PUBLIC_ORIGIN: origin }, { fetchImpl, waitUntil });
 
   // The app kit (Astryx look) as a stylesheet, for pages and apps that are not published as one file.
-  if (request.method === 'GET' && path === '/_kit/astryx.css') return new Response(KIT_CSS, { headers: { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'public, max-age=3600', 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff' } });
+  if (request.method === 'GET' && path === '/_kit/astryx.css') return new Response(KIT_CSS, { headers: { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'public, max-age=3600', 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff', vary: 'Accept-Encoding' } });
 
   if (path.startsWith('/shop/')) {
     const shop = await handleShop(request, env, { fetchImpl, commerceConn, now });
@@ -542,7 +628,7 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
   if (sm && request.method === 'GET') {
     const row = await env.DB.prepare("SELECT * FROM sites WHERE id = ? AND id NOT LIKE 'shop-%'").bind(sm[1]).first();
     if (!row || Date.now() - Date.parse(row.created) > SITE_DAYS * 86400_000) return html(notFoundPage('Page not found', 'This page expired or never existed.'), 404);
-    return siteResponse(row);
+    return siteResponse(request, row);
   }
 
   const im = /^\/i\/([a-f0-9]{16})\.(jpg|png|webp|svg)$/.exec(path);
@@ -555,16 +641,40 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
   const vm = /^\/v\/([a-f0-9]{16})\.mp4$/.exec(path);
   if (vm && (request.method === 'GET' || request.method === 'HEAD')) {
     const res = await videoResponse(env, vm[1], request);
-    return res || html(notFoundPage('Video not found', 'This video expired or never existed.'), 404);
+    if (res) return res;
+    const notFound = html(notFoundPage('Video not found', 'This video expired or never existed.'), 404);
+    return request.method === 'HEAD' ? new Response(null, { status: notFound.status, headers: notFound.headers }) : notFound;
   }
 
-  if (request.method === 'GET' && path === '/connect/thor/start') return thorStart(env, origin);
+  if (request.method === 'GET' && path === '/connect/thor/start') {
+    // With CONNECTORS_GATEWAY on, connectors.flisk.si runs the connect (a form POST with a fresh manage token). Off: login, as before.
+    if (!gatewayOn(env)) return thorStart(env, origin);
+    const who = await readSession(env, request);
+    if (!who || isAnon(who.login)) return redirect('/auth/start?next=/connect/thor/start');
+    return (await thorGatewayStart(env, who.login, origin)) || redirect('/auth/start?next=/connect/thor/start');
+  }
+  // Generic connect link (CONNECTORS_GATEWAY on): GET /connect/<name>, for any connector the gateway lists. Off: no such route.
+  const generic = /^\/connect\/([a-z0-9-]{1,40})$/.exec(path);
+  if (request.method === 'GET' && generic && gatewayOn(env)) {
+    const who = await readSession(env, request);
+    const next = `/auth/start?next=/connect/${generic[1]}`;
+    if (!who || isAnon(who.login)) return redirect(next);
+    return (await connectGatewayPage(env, who.login, origin, generic[1], Date.now(), fetchImpl)) || redirect(next);
+  }
   if (request.method === 'POST' && path === '/connect/thor/done') return thorDone(request, env, origin);
+  if (request.method === 'GET' && path === '/connect/thor/stores') {
+    const who = await readSession(env, request);
+    if (!who) return new Response(JSON.stringify({ error: 'sign in first' }), { status: 401, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    const r = gatewayOn(env) ? await thorGatewayStores(env, who.login, new URL(request.url).searchParams.get('project') || '', fetchImpl) : await thorStores(env, who.login);
+    return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  }
   if (request.method === 'GET' && path === '/auth/start') {
     if (!env.SESSION_SECRET) return html(messagePage('Sign-in is not set up', 'This copy of chat has no session secret yet.'), 503);
     const have = await readSession(env, request);
+    // ?next=/connect/<name>/start: where to go once signed in (only a connect start; anything else is home).
+    const next = nextPath(url.searchParams.get('next'));
     // ?again=1: someone who signed in before chat asked for GitHub access goes through GitHub once more to allow it.
-    if (have && !isAnon(have.login) && !url.searchParams.get('again')) return redirect('/');
+    if (have && !isAnon(have.login) && !url.searchParams.get('again')) return redirect(next);
     if (env.DEV_LOGIN && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)) return redirect('/', { 'set-cookie': await makeSession(env, env.DEV_LOGIN) });
     if (env.LOGIN_PUBLIC_KEY && !url.searchParams.get('again')) {
       // Identity comes from login.flisk.si (one GitHub app for every Flisk site). GitHub repo access is a separate step: ?again=1.
@@ -573,21 +683,24 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       back.searchParams.set('s', state);
       const headers = new Headers({ location: `${env.LOGIN_ORIGIN || 'https://login.flisk.si'}/start?return=${encodeURIComponent(back.href)}` });
       headers.append('set-cookie', `__Host-chat_state=${state}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
+      headers.append('set-cookie', nextCookie(next));
       return new Response(null, { status: 302, headers });
     }
     if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) return html(messagePage('Sign-in is not set up', 'GitHub sign-in has not been connected yet.'), 503);
     const state = crypto.randomUUID();
     const headers = new Headers({ location: githubAuthorizeUrl({ ...env, PUBLIC_ORIGIN: origin }, state) });
     headers.append('set-cookie', `__Host-chat_state=${state}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
+    headers.append('set-cookie', nextCookie(next));
     return new Response(null, { status: 302, headers });
   }
   if (request.method === 'GET' && path === '/auth/done') {
     const cookie = /(?:^|;\s*)__Host-chat_state=([^;]+)/.exec(request.headers.get('cookie') || '')?.[1] || '';
     const st = url.searchParams.get('s') || '';
     const who = env.LOGIN_PUBLIC_KEY && env.SESSION_SECRET && st && st === cookie ? await verifyLoginToken(url.searchParams.get('flisk_token'), env.LOGIN_PUBLIC_KEY, origin) : null;
-    if (!who || !/^[A-Za-z0-9-]{1,39}$/.test(who.login) || /^anon-/i.test(who.login)) return html(messagePage('Sign-in failed', 'The sign-in link expired. Start again.'), 400);
-    const headers = new Headers({ location: '/' });
+    if (!who || !/^[A-Za-z0-9-]{1,39}$/.test(who.login) || /^anon-/i.test(who.login)) return html(compactMessagePage('Sign-in failed', 'The sign-in link expired. Start again.'), 400);
+    const headers = new Headers({ location: nextPath(cookieValue(request, '__Host-chat_next')) });
     headers.append('set-cookie', await makeSession(env, who.login));
+    headers.append('set-cookie', nextCookie('/', 0));
     headers.append('set-cookie', '__Host-chat_state=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
     return new Response(null, { status: 303, headers });
   }
@@ -595,16 +708,19 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
     const state = url.searchParams.get('state') || '';
     const cookie = /(?:^|;\s*)__Host-chat_state=([^;]+)/.exec(request.headers.get('cookie') || '')?.[1] || '';
     const code = url.searchParams.get('code') || '';
-    if (!env.SESSION_SECRET || !code || !state || state !== cookie) return html(messagePage('Sign-in failed', 'The sign-in link expired. Start again.'), 400);
+    if (!env.SESSION_SECRET || !code || !state || state !== cookie) return html(compactMessagePage('Sign-in failed', 'The sign-in link expired. Start again.'), 400);
     const signed = await githubLogin(env, code, fetchImpl);
     const login = signed?.login;
-    if (!login || /^anon-/i.test(login)) return html(messagePage('Sign-in failed', "GitHub didn't confirm the sign-in. Start again."), 400);
+    if (!login || /^anon-/i.test(login)) return html(compactMessagePage('Sign-in failed', "GitHub didn't confirm the sign-in. Start again."), 400);
     await saveGithubToken(env, login, signed.token, signed.scope).catch(() => {});
-    const headers = new Headers({ location: '/' });
+    const headers = new Headers({ location: nextPath(cookieValue(request, '__Host-chat_next')) });
     headers.append('set-cookie', await makeSession(env, login));
+    headers.append('set-cookie', nextCookie('/', 0));
     headers.append('set-cookie', '__Host-chat_state=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
     return new Response(null, { status: 303, headers });
   }
+  // With CONNECTORS_GATEWAY on, the Linear entry point is the generic link (chat still runs its own Linear OAuth when off).
+  if (request.method === 'GET' && path === '/connect/linear/start' && gatewayOn(env)) return redirect('/connect/linear');
   if (request.method === 'GET' && path === '/connect/linear/start') {
     const have = await readSession(env, request);
     if (!have || isAnon(have.login)) return redirect('/auth/start');
@@ -631,9 +747,35 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
     if (request.headers.get('sec-fetch-site') === 'cross-site') return redirect('/');
     const was = await readSession(env, request);
     if (was && !isAnon(was.login)) { await Promise.resolve(forgetGithubToken(env, was.login)).catch(() => {}); await forgetLinearKey(env, was.login); await forgetAllConnectorGrants(env, was.login); }
+    if (was && !isAnon(was.login) && gatewayOn(env)) gatewayRevokeAll(env, was.login, fetchImpl).catch(() => {});
     return redirect('/', { 'set-cookie': clearSession() });
   }
+  // Reject unknown API paths before authentication, so typos return a JSON 404.
+  const apiPath = path === '/api' || path.startsWith('/api/');
+  const knownApiPath = new Set([
+    '/api/admin/runs',
+    '/api/answer',
+    '/api/run',
+    '/api/connections',
+    '/api/shop-store',
+    '/api/shop-create',
+    '/api/review-ai',
+    '/api/connector',
+    '/api/connector-key',
+    '/api/connect',
+    '/api/transcribe',
+    '/api/talk/warm',
+    '/api/talk',
+    '/api/memo',
+    '/api/ui-tool',
+    '/api/ui-fix',
+  ]).has(path) || /^\/api\/connectors\/pending\/[A-Za-z0-9_-]{1,64}\/approve$/.test(path);
 
+  if (apiPath && !knownApiPath) return json(404, { error: 'not found' });
+
+  if (apiPath && request.method === 'OPTIONS') {
+    return new Response(null, { status: 204 });
+  }
   const session = await readSession(env, request);
   // Signing in with GitHub is optional: a visitor with no session gets a private anonymous one on the home page.
   const anon = !!session && isAnon(session.login);
@@ -646,12 +788,13 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
     const refund = async (force = false) => chosen.free && (force || !m.answered()) && refundQuota(env, 'chat', { anon, id: await who(login) });
     return { m, refund };
   };
-  if (request.method === 'GET' && (path === '/' || path === '/ja' || path === '/zh' || path === '/hi' || path === '/de' || ['/uk', '/nl', '/ar', '/fr', '/es'].includes(path) || path === '/next' || path === '/classic' || path === '/embed' || path === '/settings' || path === '/reviews')) {
+  if (request.method === 'GET' && (path === '/' || path === '/ja' || path === '/zh' || path === '/hi' || path === '/de' || ['/uk', '/nl', '/ar', '/fr', '/es', '/da', '/tr'].includes(path) || path === '/next' || path === '/classic' || path === '/embed' || path === '/settings' || path === '/reviews')) {
     // The new Astryx page is the home page; the previous page stays at /classic.
     const isApp = path !== '/classic';  // /settings and /reviews are the chat with the settings dialog open over it (the page script opens it)
     // /embed is the chat as a window inside grow.flisk.si: same app, no side bar, no Earth, and only Grow may frame it.
     const embed = path === '/embed';
-    const [models, names] = await Promise.all([loadCatalog(env), loadFleetNames(env, fetchImpl)]);
+    // AI logins are for a signed-in person on the full page (docs/adr/0003).
+    const [models, names, logins] = await Promise.all([loadCatalog(env), loadFleetNames(env, fetchImpl), isApp && !embed && session && !anon ? loadLogins(env, session.login, inferenceOrigin(env)) : []]);
     const { theme, cookie } = pickTheme(request);
     // The session cookie goes first and the look cookie last.
     const withLook = (res) => {
@@ -667,7 +810,7 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
     const page = (opts) => {
       const inf = inferenceOrigin(env);
       const csp = withFrame(cspWithPod(pod, origin), inf);
-      if (isApp) return html(chatPage({ ...opts, models, theme: embed ? 'system' : theme, here, pod, inf, names, embed, lang: path === '/ja' ? 'ja' : path === '/zh' ? 'zh' : path === '/hi' ? 'hi' : path === '/de' ? 'de' : ['uk', 'nl', 'ar', 'fr', 'es'].find((c) => path === '/' + c) || 'en', geo, acceptLanguage: request.headers.get('accept-language') || '' }), 200, { 'content-security-policy': embed ? embedCsp(appCsp(csp)) : appCsp(csp) });
+      if (isApp) return html(chatPage({ ...opts, models: [...models, ...logins], theme: embed ? 'system' : theme, here, pod, inf, names, embed, autoSubmit: trustedSubmit(request.headers, url.searchParams), lang: path === '/ja' ? 'ja' : path === '/zh' ? 'zh' : path === '/hi' ? 'hi' : path === '/de' ? 'de' : ['uk', 'nl', 'ar', 'fr', 'es', 'da', 'tr'].find((c) => path === '/' + c) || 'en', geo, acceptLanguage: request.headers.get('accept-language') || '' }), 200, { 'content-security-policy': embed ? embedCsp(appCsp(csp)) : appCsp(csp) });
       let body = appPage({ ...opts, models, theme, here, pod, inf, names });
       if (geo === 'UA') body = body.replace('<head>', `<head><script>window.__GEO="UA"</script>`);
       return html(body, 200, { 'content-security-policy': csp });
@@ -690,15 +833,16 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
     const usageToday = async (named) => {
       const login = session?.login || 'anon-none';
       const id = await who(login).catch(() => login);
-      // One counter failing (a slow store, a D1 hiccup) must not blank the others, so each is read on its own and a failed one is left out.
-      const safe = (key, p) => p.then((v) => ({ key, ...v })).catch(() => null);
+      // One counter failing (a slow store, a D1 hiccup) must not blank the others, so each is read on its own and a failed one is marked
+      // unavailable: a row that vanished or read as unused would both mislead.
+      const safe = (key, limit, p) => p.then((v) => ({ key, ...v })).catch((e) => { console.error(`usage: cannot read ${key}:`, e?.message || e); return { key, limit, unavailable: true }; });
       const rows = await Promise.all([
-        safe('tasks', usageOf(env, 'chat', { anon: !named, id })),
-        safe('computer', usageOf(env, 'computer', { anon: !named, id })),
-        safe('pictures', (session ? photosUsed(env, session.login, undefined, true) : Promise.resolve(0)).then((used) => ({ used, limit: PHOTOS_PER_LOGIN }))),
-        safe('talk', usageOf(env, 'talk', { anon: !named, id })),
+        safe('tasks', limitOf('chat', !named), usageOf(env, 'chat', { anon: !named, id })),
+        safe('computer', limitOf('computer', !named), usageOf(env, 'computer', { anon: !named, id })),
+        safe('pictures', PHOTOS_PER_LOGIN, (session ? photosUsed(env, session.login, undefined, true) : Promise.resolve(0)).then((used) => ({ used, limit: PHOTOS_PER_LOGIN }))),
+        safe('talk', limitOf('talk', !named), usageOf(env, 'talk', { anon: !named, id })),
       ]);
-      return rows.filter(Boolean);
+      return rows;
     };
   if (request.method === 'GET' && path === '/settings/data') {
 
@@ -709,8 +853,9 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       login: named ? session.login : '', named: !!named, stored: !!env.KEY_SECRET, limit: REVIEWS_PER_DAY,
       saved: named ? await loadSettings(env, session.login).catch(() => null) : null,
       github: named ? !!(await loadGithubToken(env, session.login).catch(() => null)) : false,
-      linearOauth: linearOauthOn(env),
-      linear: named ? !!(await loadLinearKey(env, session.login).catch(() => null)) : false,
+      linearOauth: linearOauthOn(env) || gatewayOn(env),
+      // With the gateway on, a Linear grant at connectors.flisk.si counts too (the generic connect link stores it there).
+      linear: named ? !!(await loadLinearKey(env, session.login).catch(() => null)) || (usesGateway(env, session.login) && (await gatewayIsConnected(env, session.login, 'linear', fetchImpl))) : false,
       usage: await usageToday(!!named), history: { pictures: session ? await photoHistory(env, session.login) : [] },
     });
   }
@@ -759,6 +904,9 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
     const info = {}, t0 = Date.now();
     try {
       const lang = String(url.searchParams.get('l') || '').slice(0, 8);
+      // Through connectors.flisk.si when it is on for a signed-in visitor; the chat voice answers otherwise.
+      const viaConnectors = await speakViaGateway(env, session.login, text, lang);
+      if (viaConnectors) return new Response(viaConnectors.bytes, { headers: { 'content-type': viaConnectors.mime, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'server-timing': `voice;dur=${Date.now() - t0};desc="connectors"` } });
       const stream = await (env.SPEAK || speakStream)(text, lang, { info, hedgeMs: AVA_RETRY_MS });
       // Time to the first audio and how many asks it took, so a slow voice can be told apart in the browser.
       return new Response(stream, { headers: { 'content-type': info.type || 'audio/mpeg', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'server-timing': `voice;dur=${Date.now() - t0};desc="${voiceDesc(info)}"` } });
@@ -787,11 +935,23 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       if (admitted.refuse) return { refuse: { status: 429, ...admitted.refuse } };
       const { m, refund } = admitted;
       overQuota(env, 'computer', { anon, id: await who(login) }).catch(() => {}); // counted for Usage today, never refused
-      return { model: m.ask, settle: () => refund(), maxSteps: chosen.free ? MAX_STEPS : BYO_STEPS, vision: !chosen.free && body.ai?.vision !== false, modelName: modelLabel(chosen) };
+      return { model: m.ask, free: !!chosen.free, settle: () => refund(), maxSteps: chosen.free ? MAX_STEPS : BYO_STEPS, vision: !chosen.free && body.ai?.vision !== false, modelName: modelLabel(chosen) };
     };
-    const job = runOverSocket(server, { lookupFacts: (q) => lookup(q), gate, origin, fetchImpl, publish: (content, o) => publishSite(env, login, content, origin, o?.limit), publishShop: (spec) => publishShop(env, login, spec, origin), photo: (p) => sitePhoto(env, login, p), saveImage: (pic, p) => saveImage(env, login, pic, p, origin), saveVideo: async () => ({ error: 'a video needs a cloud computer' }) });
+    const uiTools = async (task, history, free) => {
+      const connected = await fleetClient(env, login, fetchImpl).connections().catch(() => null);
+      return toolsForUi(env, { login, anon, free, task, history, fleetOn: !!Object.keys(connected || {}).length, fetchImpl });
+    };
+    const job = runOverSocket(server, { ...webCalls(env, login, fetchImpl), uiTools, gate, origin, fetchImpl, publish: (content, o) => publishSite(env, login, content, origin, o?.limit), publishShop: (spec) => publishShop(env, login, spec, origin), loadSite: (id) => ownSite(env, login, id), photo: (p) => sitePhoto(env, login, p), saveImage: (pic, p) => saveImage(env, login, pic, p, origin), saveVideo: async () => ({ error: 'a video needs a cloud computer' }), onResult: (r) => { const t = buildOutcome(r, 'browser'); return t && sendTrace(env, t, fetchImpl); } });
     if (waitUntil) waitUntil(job);
     return socketPair ? json(200, { socket: true }) : new Response(null, { status: 101, webSocket: client });
+  }
+
+  // The connectors this signed-in visitor has (connectors.flisk.si). Off until CONNECTORS_GATEWAY=1.
+  if (request.method === 'GET' && path === '/api/connections') {
+    if (!session || anon) return json(401, { error: 'sign in first' });
+    if (!gatewayOn(env)) return json(404, { error: 'not found' });
+    const r = await gatewayConnections(env, session.login, fetchImpl);
+    return json(r.status, r.body);
   }
 
   if (path.startsWith('/api/')) {
@@ -799,6 +959,15 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
     if (request.method !== 'POST' || !sameOrigin(request, origin)) return json(403, { error: 'this only works from chat itself' });
     const { login } = session;
     const fleet = fleetClient(env, login, fetchImpl);
+
+    // Approve a write or spend the gateway held for the person (ADR 0005). Only the page's Approve button calls this: signed-in, same-origin POST.
+    const pendingApprove = path.match(/^\/api\/connectors\/pending\/([A-Za-z0-9_-]{1,64})\/approve$/);
+    if (pendingApprove) {
+      if (!gatewayOn(env)) return json(404, { error: 'not found' });
+      if (anon) return json(403, { error: 'sign in with GitHub first' });
+      const r = await gatewayApprove(env, login, pendingApprove[1], fetchImpl);
+      return json(r.status, r.body);
+    }
 
     // The owner attaches a PUBLIC Thor store to one of their own shops (no token; a protected store stays a preview). Never from the model.
     if (path === '/api/shop-store') {
@@ -850,7 +1019,12 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       const body = (await readJson(request)) || {};
       if (body.id === 'github' && body.delete) { await Promise.resolve(forgetGithubToken(env, login)).catch(() => {}); return json(200, { ok: true }); }
       if (body.id !== 'linear') return json(400, { error: 'only Linear needs a key' });
-      if (body.delete) { await forgetLinearKey(env, login); return json(200, { ok: true }); }
+      if (body.delete) {
+        await forgetLinearKey(env, login);
+        // Disconnect also revokes the gateway grant, so no Linear access is left behind.
+        if (usesGateway(env, login)) await gatewayRevoke(env, login, 'linear', fetchImpl);
+        return json(200, { ok: true });
+      }
       const r = await saveLinearKey(env, login, body.key, fetchImpl);
       return r.error ? json(400, { error: r.error }) : json(200, { ok: true, name: r.name });
     }
@@ -860,7 +1034,8 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       const card = PROVIDER_CARDS.find((c) => c.id === body?.provider);
       if (!card) return json(400, { error: 'pick one of the providers' });
       const r = await fleet.connect(card.id, String(body.key || ''));
-      return r.error ? json(400, { error: r.error }) : json(200, { ok: true });
+      // fleet down or failing is an upstream problem (502), not a bad key (400): the page can say "try again" instead of "wrong key".
+      return r.error ? json(r.status >= 500 ? 502 : 400, { error: r.error }) : json(200, { ok: true });
     }
 
     if (path === '/api/transcribe') {
@@ -874,7 +1049,7 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
 
     // The talk page calls this when it opens: the visitor's own weather is fetched now, so asking for it answers at once.
     if (path === '/api/talk/warm') {
-      const job = warmWeather(placeFrom(request.cf), fetchImpl).catch(() => {});
+      const job = warmWeather(placeFrom(request.cf), fetchImpl, { env, login }).catch(() => {});
       if (waitUntil) waitUntil(job);
       else await job;
       return json(200, { ok: true });
@@ -885,6 +1060,8 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
         return json(429, { error: 'Too many requests in a short time. Wait a few seconds and try again.' });
       }
       const body = (await readJson(request)) || {};
+      // An AI login is private to the browser: nothing is heard or written down here for it (docs/adr/0003).
+      if (body?.ai?.ai === 'login') return json(400, { error: 'Voice talk cannot use your AI login. Choose another AI.', kind: 'other' });
       const timing = [];
       const timed = (name, t0) => timing.push(`${name};dur=${Date.now() - t0}`);
       // One round trip per spoken turn: the audio comes with the request, is written down here, then answered.
@@ -904,8 +1081,10 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       if (heard) history.push({ role: 'user', content: fence(heard, 'task') });
       // A typed turn has no Whisper hint, so the words of the last message settle the language, not a stale one from the page.
       else { const last = history[history.length - 1]; if (last?.role === 'user') lang = resolveLang({ text: String(last.content || ''), sticky: lang, ui: body?.ui }); }
-      const messages = talkMessages(history, lang, body?.memo);
-      const note = await weatherNote(messages[messages.length - 1]?.content, fetchImpl, placeFrom(request.cf));
+      // A page that can draw an interface says so: a spoken ask for one is then handed to typed chat.
+      const genui = body?.genui === true;
+      const messages = talkMessages(history, lang, body?.memo, { genui });
+      const note = await weatherNote(messages[messages.length - 1]?.content, fetchImpl, placeFrom(request.cf), { env, login });
       if (note) messages[0] = { role: 'system', content: `${messages[0].content}\n${note}` };
       if (messages.length < 2 || messages[messages.length - 1].role !== 'user') return json(400, { error: 'say something first' });
       const chosen = resolveModel(body.ai);
@@ -919,25 +1098,26 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
         const w = writable.getWriter();
         const enc = new TextEncoder();
         const emit = (e) => w.write(enc.encode(JSON.stringify(e) + '\n')).catch(() => {});
-        emit({ heard, lang });
+        void emit({ heard, lang });
         const last = heard || String(messages[messages.length - 1]?.content || '');
         // An answer to "build me ..." is read after it is whole: only its first sentence is spoken, and a model may answer in JSON.
-        const split = sentenceSplitter({ hold: asksBuild(last) });
+        const split = sentenceSplitter({ hold: asksBuild(last, { genui }) });
         let deltas = 0, saidCount = 0;
         const job = (async () => {
-          const r = await modelFrom(env, fetchImpl, chosen, freeModelOpts(env, await who(login), anon))(messages, { onDelta: (d) => { deltas++; for (const s of split.push(d)) { if (saidCount >= MAX_TALK_SENTENCES) break; const t = spokenReply(s); if (t) { saidCount++; emit({ say: t }); } } } });
+          const r = await modelFrom(env, fetchImpl, chosen, freeModelOpts(env, await who(login), anon))(messages, { onDelta: (d) => { deltas++; for (const s of split.push(d)) { if (saidCount >= MAX_TALK_SENTENCES) break; const t = spokenReply(s); if (t) { saidCount++; void emit({ say: t }); } } } });
           timed('llm', t1);
-          if (r.error) { emit({ error: r.error, kind: r.kind }); return; }
-          const { text, build } = talkReply(r.text, heard || String(messages[messages.length - 1]?.content || ''), messages);
-          if (!text) { emit({ error: 'the model sent an empty answer' }); return; }
+          if (r.error) { void emit({ error: r.error, kind: r.kind }); return; }
+          const { text, build } = talkReply(r.text, heard || String(messages[messages.length - 1]?.content || ''), messages, { genui });
+          if (!text) { void emit({ error: 'the model sent an empty answer' }); return; }
           // A model that streamed has said all but its last words; one that cannot (the free AI) sends the whole answer now.
           const rest = deltas && split.live && !build ? split.flush().map(spokenReply).filter(Boolean).slice(0, Math.max(0, MAX_TALK_SENTENCES - saidCount)) : splitReply(text);
-          for (const s of rest) emit({ say: s });
-          emit({ done: true, text, ...(build ? { build } : {}), timing: timing.join(', ') });
+          for (const s of rest) void emit({ say: s });
+          void emit({ done: true, text, ...(build ? { build } : {}), timing: timing.join(', ') });
         })()
           .catch((e) => emit({ error: String(e?.message || e).slice(0, 200) }))
           .finally(() => w.close().catch(() => {}));
         if (waitUntil) waitUntil(job);
+        else void job;
         return new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-accel-buffering': 'no' } });
       }
       const r = await modelFrom(env, fetchImpl, chosen, freeModelOpts(env, await who(login), anon))(messages);
@@ -945,7 +1125,7 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       // Server-Timing says which step of a slow turn was slow (Whisper or the model).
       const withTiming = (res) => { res.headers.set('server-timing', timing.join(', ')); return res; };
       if (r.error) return withTiming(json(502, { error: r.error, kind: r.kind }));
-      const { text, build } = talkReply(r.text, heard || String(messages[messages.length - 1]?.content || ''), messages);
+      const { text, build } = talkReply(r.text, heard || String(messages[messages.length - 1]?.content || ''), messages, { genui });
       return withTiming(text ? json(200, { heard, lang, text, ...(build ? { build } : {}) }) : json(502, { error: 'the model sent an empty answer' }));
     }
 
@@ -960,6 +1140,31 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       if (r.error) return json(502, { error: r.error });
       const memo = cleanMemo(r.text);
       return memo ? json(200, { memo }) : json(502, { error: 'empty summary' });
+    }
+
+    // Errors here reuse sentences every language already has.
+    // A Query or Mutation of an interface in an answer (docs/adr/0004): read-only tools and connector reads, no model.
+    if (path === '/api/ui-tool') {
+      const body = (await readJson(request)) || {};
+      const connector = connectorTool(body.name);
+      if (!connector && !UI_TOOLS.includes(body.name)) return json(400, { error: 'not found' });
+      if (await overQuota(env, 'connector', { anon, id: await who(login) })) return json(429, { error: 'connector limit for today' });
+      if (connector) return json(200, await runConnectorTool(body.name, body.args, { env, login, anon, allow: body.allow === true, fetchImpl }));
+      return json(200, await runUiTool(body.name, body.args, { fetch: fetchImpl, maps: env.MAPS ? (u, init) => env.MAPS.fetch(u, init) : null, gateway: usesGateway(env, login) ? { env, login } : null, search: webCalls(env, login, fetchImpl).search }));
+    }
+
+    if (path === '/api/ui-fix') {
+      const body = (await readJson(request)) || {};
+      const program = typeof body.program === 'string' ? body.program : '';
+      const errors = cleanErrors(body.errors);
+      if (!program.trim() || program.length > MAX_PROGRAM || !errors.length) return json(400, { error: 'not allowed' });
+      const chosen = resolveModel(body.ai);
+      if (chosen.error) return json(400, { error: chosen.error, kind: chosen.kind });
+      if (chosen.free && (await overQuota(env, 'memo', { anon, id: await who(login) }))) return json(429, { error: 'memo limit for today' });
+      const r = await modelFrom(env, fetchImpl, chosen, freeModelOpts(env, await who(login), anon))(fixMessages({ program, errors, lang: String(body.lang || '').slice(0, 8) }));
+      if (r.error) return json(502, { error: r.error, kind: r.kind });
+      const patch = cleanPatch(r.text);
+      return patch ? json(200, { patch }) : json(502, { error: 'the model sent an empty answer' });
     }
 
     if (path === '/api/run') {
@@ -980,7 +1185,21 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       const missing = order.find((p) => !connections[p]);
       if (missing) return json(400, { error: `${missing} is not connected yet. Connect it, or tick another computer` });
       // Only the shared free model counts against the daily cap; the visitor's own key costs us nothing.
-      const admitted = await admitTask(login, chosen);
+      const rid = typeof body.rid === 'string' && body.rid.length > 0 && body.rid.length <= 64 ? body.rid : '';
+      const longOf = typeof body.longOf === 'string' && body.longOf.length > 0 && body.longOf.length <= 64 ? body.longOf : '';
+      const cache = globalThis.caches?.default;
+      const whoId = await who(login);
+      const ridUrl = (id) => `https://flisk.internal/long-rid/${encodeURIComponent(whoId)}/${encodeURIComponent(id)}`;
+      let admitted;
+      if (longOf && chosen.free && cache && (await cache.match(ridUrl(longOf)))) {
+        await cache.delete(ridUrl(longOf));
+        admitted = { m: answeredModel(modelFrom(env, fetchImpl, chosen, freeModelOpts(env, whoId, anon))), refund: async () => false };
+      } else {
+        admitted = await admitTask(login, chosen);
+        if (!admitted.refuse && rid && chosen.free && cache) {
+          await cache.put(ridUrl(rid), new Response('1', { headers: { 'cache-control': 'max-age=90000' } }));
+        }
+      }
       if (admitted.refuse) { await sendTrace(env, { route: '/api/run', kind: 'capped', why: 'the free daily limit stopped a task', status: 429 }, fetchImpl); return json(429, admitted.refuse); }
       const { m, refund } = admitted;
       const { readable, writable } = new TransformStream();
@@ -995,20 +1214,24 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       // Status-only events (they set the label and add no step) go out at once even with no computer, so the visitor sees "Thinking"
       // while the model works. Steps stay held: they are dropped if the task turns out to need a computer.
       const emit = (e) => { if (!noPod && e.type === 'pod_starting') who(login).then((id) => overQuota(env, 'computer', { anon, id })).catch(() => {}); if (!noPod || EARLY_EVENTS.has(e.type)) return send(e); if (needPod) return; if (e.type === 'pod_starting') { needPod = true; buffered = []; return; } buffered.push(e); };
-      const computer = noPod ? { ...fleet, start: async () => ({ error: ['needs', 'a computer'].join(' ') }) } : fleet;
-      const github = anon ? null : { login, ...((await loadGithubToken(env, login).catch(() => null)) || {}) };
+      const computer = noPod ? { ...fleet, noServer: true, start: async () => ({ error: ['needs', 'a computer'].join(' ') }) } : fleet;
+      // A button's message is model text (docs/adr/0004): that turn gets no GitHub token.
+      const github = body.fromUi === true ? undefined : anon ? null : { login, ...((await loadGithubToken(env, login).catch(() => null)) || {}) };
       const heuristicLang = resolveLang({ text: task, sticky: String(body?.lang || '').slice(0, 8), ui: body?.ui });
       // Jev names the language and the kind of ask; the word lists only win when they are certain (Ukrainian vs Russian words).
       const decision = await (decide(env)?.(task, { needLang: !detectLang(task) }) ?? null);
       const turnLang = decision?.lang && !detectLang(task) ? decision.lang : heuristicLang;
       if (decision?.lang && heuristicLang && decision.lang !== heuristicLang) await sendTrace(env, { route: '/api/run', kind: 'unexpected', why: `Jev says ${decision.lang}, word lists say ${heuristicLang}`, lang: turnLang }, fetchImpl);
-      const job = runWithAltText(runTask, { mode: cleanMode(body.mode), search: (q) => searchWeb(q, { fetch: fetchImpl }), grade: gradeReply(env), stream: true, decision, classify: imageIntent(env), lookupFacts: (q) => lookup(q), task, history: body.history, lang: turnLang, kind: String(body?.cat || '').slice(0, 12), memo: body?.memo, github, origin, model: m.ask, maxSteps: chosen.free ? MAX_STEPS : (github?.token ? GITHUB_STEPS : BYO_STEPS), computer, track: podTracker(env, login, fleet), fetchImpl, citable: env.CITABLE ? (u, init) => env.CITABLE.fetch(u, init) : null, maps: env.MAPS ? (u, init) => env.MAPS.fetch(u, init) : null, order, files: cleanFiles(body.files), vision: !chosen.free && body.ai?.vision !== false, modelName: modelLabel(chosen), publish: (content, o) => publishSite(env, login, content, origin, o?.limit), publishShop: (spec) => publishShop(env, login, spec, origin), askShop: body?.askShop === true, shopState: ['made', 'asked'].includes(body?.shopState) ? body.shopState : '', photo: (p) => sitePhoto(env, login, p), saveImage: (pic, p) => saveImage(env, login, pic, p, origin), saveVideo: (parts, title) => saveVideo(env, login, parts, title, origin), altText: (fs) => altTextForFiles(env, fs), ocrText: (fs) => ocrForFiles(env, fs), plugin: typeof body?.plugin === 'string' ? body.plugin.slice(0, 40) : '', emit })
+      // An interface may be told about connector reads: only those this person can call, and only when the ask is about them.
+      const tools = body.genui === true ? await toolsForUi(env, { login, anon, free: !!chosen.free, task, history: body.history, fleetOn: !noPod, fetchImpl }) : [];
+      const genui = body.genui === true ? { free: !!chosen.free, ...(tools.length ? { tools } : {}) } : null;
+      const job = runWithAltText(runTask, { mode: cleanMode(body.mode), ...webCalls(env, login, fetchImpl), grade: gradeReply(env), stream: true, decision, classify: imageIntent(env), task, genui, history: body.history, lang: turnLang, kind: String(body?.cat || '').slice(0, 12), memo: body?.memo, github, origin, model: m.ask, maxSteps: chosen.free ? MAX_STEPS : (github?.token ? GITHUB_STEPS : BYO_STEPS), computer, track: podTracker(env, login, fleet), fetchImpl, citable: env.CITABLE ? (u, init) => env.CITABLE.fetch(u, init) : null, maps: env.MAPS ? (u, init) => env.MAPS.fetch(u, init) : null, gateway: usesGateway(env, login) ? { env, login } : null, order, files: cleanFiles(body.files), vision: !chosen.free && body.ai?.vision !== false, modelName: modelLabel(chosen), publish: (content, o) => publishSite(env, login, content, origin, o?.limit), publishShop: (spec) => publishShop(env, login, spec, origin), loadSite: (id) => ownSite(env, login, id), askShop: body?.askShop === true, shopState: ['made', 'asked'].includes(body?.shopState) ? body.shopState : '', photo: (p) => sitePhoto(env, login, p), saveImage: (pic, p) => saveImage(env, login, pic, p, origin), saveVideo: (parts, title) => saveVideo(env, login, parts, title, origin), altText: (fs) => altTextForFiles(env, fs), ocrText: (fs) => ocrForFiles(env, fs, login), plugin: typeof body?.plugin === 'string' ? body.plugin.slice(0, 40) : '', emit })
         .then(async (r) => {
           if (needPod) return;
           for (const e of buffered) send(e);
           await recordRun(env, { task, ai: modelLabel(chosen), free: !!chosen.free, anon, result: r, login }).catch(() => {});
           await alertRun(env, { task, ai: modelLabel(chosen), anon, result: r }, fetchImpl).catch(() => {});
-          for (const t of runEvents(r, runProblem(r), '/api/run', turnLang)) await sendTrace(env, t, fetchImpl);
+          for (const t of [...runEvents(r, runProblem(r), '/api/run', turnLang), buildOutcome(r, noPod ? 'none' : 'fleet')]) if (t) await sendTrace(env, t, fetchImpl);
           if (!needPod) send({ type: 'done', ms: r.ms, error: r.error });
         })
         .catch(async (e) => { await sendTrace(env, { route: '/api/run', kind: 'error', why: `task crashed: ${String(e?.message || e).slice(0, 150)}` }, fetchImpl); for (const x of buffered) send(x); send({ type: 'error', error: String(e?.message || e).slice(0, 200) }); })
@@ -1021,7 +1244,39 @@ async function handleRequest(request, env = {}, { fetchImpl = fetch, waitUntil =
       return new Response(readable, { headers: { 'content-type': tr ? COGITO_TYPE : 'application/x-ndjson', 'cache-control': 'no-store', 'x-accel-buffering': 'no', ...(tr ? { vary: 'Accept' } : {}) } });
     }
   }
+  const wrongMethod = methodNotAllowed(request, path, env);
+  if (wrongMethod) return wrongMethod;
   return html(notFoundPage('Page not found', 'Nothing lives at this address.'), 404);
+}
+
+const GET_ROUTES = new Set([
+  '/', '/ja', '/zh', '/hi', '/de', '/uk', '/nl', '/ar', '/fr', '/es',
+  '/next', '/classic', '/embed', '/settings', '/settings/data', '/settings/panel', '/reviews', '/voice',
+  '/og.png', '/apple-touch-icon.png', '/favicon.ico', '/robots.txt', '/llms.txt', '/.well-known/security.txt', '/sitemap.xml',
+  '/health', '/alexa/voice', '/_kit/astryx.css',
+  '/auth/start', '/auth/done', '/auth/callback', '/auth/signout',
+  '/connect/linear/start', '/connect/linear/callback', '/connect/thor/start', '/connect/thor/stores',
+]);
+const POST_ROUTES = new Set(['/alexa', '/github/run-result', '/connect/thor/done', '/reviews/save', '/reviews/delete']);
+const JSON_METHOD_ROUTES = new Set(['/voice', '/settings/data', '/health', '/alexa', '/alexa/voice', '/github/run-result']);
+
+function allowedMethods(path, env) {
+  if (GET_ROUTES.has(path) || path.startsWith('/logo/') || (path.startsWith('/_app/') && appAsset(path))
+    || /^\/s\/[a-f0-9]{16}$/.test(path) || /^\/i\/[a-f0-9]{16}\.(jpg|png|webp|svg)$/.test(path) || /^\/v\/[a-f0-9]{16}\.mp4$/.test(path)
+    || (gatewayOn(env) && /^\/connect\/[a-z0-9-]{1,40}$/.test(path))) {
+    return ['GET', 'HEAD'];
+  }
+  if (POST_ROUTES.has(path)) return ['POST'];
+  return null;
+}
+
+function methodNotAllowed(request, path, env) {
+  const allowed = allowedMethods(path, env);
+  if (!allowed || allowed.includes(request.method)) return null;
+  const allow = allowed.join(', ');
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { Allow: allow } });
+  if (JSON_METHOD_ROUTES.has(path)) return json(405, { error: 'Method Not Allowed' }, { Allow: allow });
+  return new Response('Method Not Allowed', { status: 405, headers: { Allow: allow } });
 }
 
 export default {
@@ -1034,6 +1289,19 @@ export default {
   // Hourly (wrangler.toml [triggers]): delete computers that are past their time.
   scheduled: (event, env, ectx) => {
     ectx.waitUntil(cleanPods(env).then((r) => console.log('cleanPods', JSON.stringify(r))));
+    ectx.waitUntil(cleanExpired(env).then((r) => console.log('cleanExpired', JSON.stringify(r))).catch((e) => console.log('cleanExpired failed', String(e?.message || e))));
     ectx.waitUntil(reportLostReviews(env).then((r) => console.log('lostReviews', JSON.stringify(r))).catch((e) => console.log('lostReviews failed', String(e?.message || e))));
   },
 };
+
+// Where sign-in goes afterwards: only a connect link (/connect/<name> or /connect/<name>/start) is allowed, so it can never send someone off site.
+const NEXT = /^\/connect\/[a-z0-9-]{1,40}(\/start)?$/;
+export const nextPath = (p) => (typeof p === 'string' && NEXT.test(p) ? p : '/');
+const nextCookie = (p, age = 600) => `__Host-chat_next=${encodeURIComponent(p)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
+function cookieValue(request, name) {
+  for (const part of (request.headers.get('cookie') || '').split(';')) {
+    const at = part.indexOf('=');
+    if (at > 0 && part.slice(0, at).trim() === name) { try { return decodeURIComponent(part.slice(at + 1).trim()); } catch { return ''; } }
+  }
+  return '';
+}

@@ -15,9 +15,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install deps (the answer evals import src/lookup.js, which imports flisk-connectors)
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Workflow pins and timeouts
         run: node scripts/check-workflow-hygiene.mjs
       - name: Every corner radius is the sharp token
@@ -32,14 +37,28 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - name: Web deps (test/shop-store-ui.test.js renders the dialog with react from web/node_modules)
         run: bun install --frozen-lockfile --ignore-scripts --cwd web
+      - name: Build the web bundle (src/app.generated.js and public/_app are built, not committed)
+        run: cd web && bun run build
+      - name: The committed interface prompts and tools match the libraries and manifests (run the web build and commit)
+        run: git diff --exit-code --stat src/openui-prompt.generated.js src/ui-tools.generated.js
+      - name: Install Chromium for published page audits and the interface tests
+        run: bun x --no-install --ignore-scripts playwright install --with-deps chromium
       - name: Unit tests (the bigger-app test starts the generated services with node)
         run: bun test test
+      - name: Audit generated pages at mobile width
+        run: bun scripts/published-mobile-qa.mjs
+      - name: Check generated quiz interactions in Chromium
+        run: bun scripts/quiz-qa.mjs
+      - name: Check widget card contrast in every look
+        run: node scripts/widget-contrast-qa.mjs
+      - name: Check interfaces in answers in Chromium (docs/adr/0004)
+        run: bun scripts/openui-qa.mjs

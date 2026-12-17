@@ -1,5 +1,6 @@
 import { readAiStream } from './say-stream.js';
 import { fence } from './safety.js';
+import { backupUiSystem, dropUiSection } from './openui-prompt.js';
 // Calling a model: which provider a choice means (the free AI, or the visitor's own key), the free fallback
 // chain behind Wolf (OpenRouter, Workers AI, Pollinations), and how a failed call is explained. loop.js only asks.
 // Who answers. "wolf" is Flisk Inference (free, shared, answers capped at 2048 tokens). The others use the visitor's own API key,
@@ -96,11 +97,20 @@ function oneModel(env = {}, fetchImpl = fetch, chosen = { ai: 'wolf', free: true
   const model = chosen.free ? env.INFERENCE_MODEL || 'flisk-wolf-chat' : chosen.model;
   const key = chosen.free ? env.INFERENCE_KEY : chosen.key;
   // Claude 5 thinks before it answers and thinking counts against max_tokens, so a Claude key gets room for both.
-  const maxTokens = chosen.free ? 2048 : chosen.referer ? 1024 : chosen.ai === 'anthropic' ? 16000 : 4096;
+  const maxTokens = chosen.free ? 2048 : chosen.referer ? 1024 /* 2048 for an interface */ : chosen.ai === 'anthropic' ? 16000 : 4096;
   // The free model is another Worker on our own domain: Cloudflare refuses a Worker calling it by its public address
   // (error 1033), so the call goes through a service binding when there is one.
   const call = chosen.free && env.INFERENCE ? (u, init) => env.INFERENCE.fetch(u, init) : fetchImpl;
-  return async (messages, o = {}) => {
+  return async (asked, o = {}) => {
+    // A backup (referer) stops at 1024 tokens, too few for a program. An ask that wants an interface gets 2048 and
+    // the small instructions; any other ask gets none.
+    let wantsUi = false;
+    const messages = !chosen.referer ? asked : asked.map((m) => {
+      if (m.role !== 'system' || typeof m.content !== 'string') return m;
+      const r = backupUiSystem(m.content);
+      wantsUi ||= r.ui;
+      return { ...m, content: r.system };
+    });
     if (!key) return { error: 'chat has no model key yet (INFERENCE_KEY)' };
     // Voice talk and the chat page show the answer while it is still being written. The free AI streams too since
     // flisk-inference#74 (before that it answered 400 to stream: true).
@@ -114,7 +124,7 @@ function oneModel(env = {}, fetchImpl = fetch, chosen = { ai: 'wolf', free: true
       const r = await call(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}`, 'user-agent': 'flisk-chat', ...(chosen.referer ? { 'http-referer': 'https://chat.flisk.si', 'x-title': 'Flisk Chat' } : {}) },
-        body: JSON.stringify({ model, messages, [opts.completion ? 'max_completion_tokens' : 'max_tokens']: maxTokens, ...(opts.temperature ? { temperature: 0 } : {}), ...(chosen.free ? { reasoning_effort: o.effort === 'medium' ? 'medium' : 'low' } : {}), ...(stream ? { stream: true } : {}) }),
+        body: JSON.stringify({ model, messages, [opts.completion ? 'max_completion_tokens' : 'max_tokens']: chosen.referer && wantsUi ? 2048 : maxTokens, ...(opts.temperature ? { temperature: 0 } : {}), ...(chosen.free ? { reasoning_effort: o.effort === 'medium' ? 'medium' : 'low' } : {}), ...(stream ? { stream: true } : {}) }),
         ...(chosen.ms ? { signal: AbortSignal.timeout(chosen.ms) } : {}),
       });
       const isSse = stream && r.ok && (r.headers?.get('content-type') || '').includes('text/event-stream');
@@ -303,8 +313,11 @@ export function withFallbackRules(messages = []) {
   return messages.map((m, j) => (j === i ? { ...m, content: `${m.content}\n\n${FALLBACK_RULES}` } : m));
 }
 
+// The small Workers AI model answers in at most 1024 tokens: it gets no interface instructions.
+const withoutUi = (messages) => messages.map((m) => (m.role === 'system' && typeof m.content === 'string' ? { ...m, content: dropUiSection(m.content) } : m));
 function workersAiModel(env, overLimit) {
-  return async (messages, o = {}) => {
+  return async (asked, o = {}) => {
+    const messages = withoutUi(asked);
     if (!env.AI) return { error: 'no Workers AI binding', kind: 'provider' };
     if (overLimit && (await overLimit())) return { error: 'the Workers AI fallback is used up for today', kind: 'limit' };
     try {
