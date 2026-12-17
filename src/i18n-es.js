@@ -4,6 +4,12 @@
 import { langScript } from './i18n-script.js';
 
 export const ES = {
+  'Drawing a landing page': 'Diseñando una página de destino',
+  'Drawing a portfolio page': 'Diseñando una página de portafolio',
+  'Drawing a menu page': 'Diseñando una página de menú',
+  'Drawing an event page': 'Diseñando una página de evento',
+  'Drawing a pricing page': 'Diseñando una página de precios',
+  'Drawing a page': 'Diseñando una página',
   "Flisk Chat": "Flisk Chat",
   "The free AI has used its free share for now, so a free backup model answers. To skip the wait, use your own key (Claude, OpenAI or OpenRouter): Choose the AI, then Add my API key.": "La IA gratuita ya ha usado su parte gratuita por ahora, así que responde un modelo de respaldo gratuito. Para saltarte la espera, usa tu propia clave (Claude, OpenAI u OpenRouter): Elegir la IA y luego Añadir mi clave API.",
   "The free AI is resting after a limit, using a free backup model": "La IA gratuita descansa tras un límite y usa un modelo de respaldo gratuito",
@@ -306,6 +312,7 @@ export const ES = {
   "Sample products until a public Thor store is connected. Connecting works on your own shops only.": "Productos de ejemplo hasta que se conecte una tienda pública de Thor. Conectar solo funciona en tus propias tiendas.",
   "that is not a shop id": "eso no es un ID de tienda",
   "Could not reach Chat. Check your connection and try again.": "No se pudo contactar con Chat. Revisa tu conexión e inténtalo de nuevo.",
+  "Voice talk cannot use your AI login. Choose another AI.": "Voice talk no puede usar tu inicio de sesión de IA. Elige otra IA.",
   "Close settings": "Cerrar ajustes",
   "Search settings": "Buscar en ajustes",
   "Settings sections": "Secciones de ajustes",
@@ -460,6 +467,7 @@ export const ES = {
   "Tap anything to read what it does, without running it": "Toca cualquier cosa para leer qué hace, sin ejecutarla",
   "Explain mode: tap any dashed control to read what it does. Nothing will run.": "Modo explicar: toca cualquier control con líneas discontinuas para leer qué hace. No se ejecutará nada.",
   "Tap anywhere to close": "Toca en cualquier sitio para cerrar",
+  "Click anywhere or press Esc to close": "Haz clic en cualquier sitio o pulsa Esc para cerrar",
   "What this does": "Qué hace esto",
   "Light": "Claro",
   "Dark": "Oscuro",
@@ -828,6 +836,7 @@ export const ES = {
 };
 
 export const ES_PATTERNS = [
+  [/^Look of the page: (.+)$/, (m) => `Aspecto de la página: ${{ earth: 'Tierra', light: 'Claro', dark: 'Oscuro', system: 'Sistema' }[String(m[1]).toLowerCase()] || m[1]}`],
   [/^Good (morning|afternoon|evening), (.+)$/, (m) => `${{ morning: "Buenos días", afternoon: "Buenas tardes", evening: "Buenas noches" }[m[1]]}, ${m[2]}`],
   [/^Good (morning|afternoon|evening)$/, (m) => ({ morning: "Buenos días", afternoon: "Buenas tardes", evening: "Buenas noches" })[m[1]]],
   [/^Tap to try: (.+)$/, (m) => `Toca para probar: ${window.__t(m[1])}`],

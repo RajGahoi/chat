@@ -1,3 +1,4 @@
+import { runTask } from '../src/loop.js';
 // A task on the computer in the visitor's own browser: chat thinks, the page (here a stand-in) answers the computer calls.
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -108,7 +109,7 @@ describe('a task over the socket', () => {
     await job;
     expect(t.calls).toEqual(['start', 'write', 'read', 'stop']);
     expect(t.files['site/index.html']).toBe('<h1>Moon Roast</h1>');
-    expect(published).toEqual(['<h1>Moon Roast</h1>']);
+    expect(published).toEqual(['<!--astryx--><h1>Moon Roast</h1>']); // bare HTML gets the app look
     const types = s.sent.map((e) => e.type);
     expect(types).toContain('pod_started');
     expect(s.sent.find((e) => e.type === 'pod_started').provider).toBe('your browser');
@@ -297,4 +298,40 @@ describe('the browser model frame (inference serves the model; chat frames that 
     expect(inferenceOrigin({})).toBe('https://inference.flisk.si');
     expect(inferenceOrigin({ INFERENCE_URL: 'not a url' })).toBe('https://inference.flisk.si');
   });
+});
+
+test('an offline computer never tries a system, and a failed publish is said plainly', async () => {
+  const ran = [];
+  const computer = {
+    offline: true,
+    start: async () => ({ status: 201, data: { id: 'p1', provider: 'browser' } }),
+    stop: async () => ({ status: 200, data: {} }),
+    run: async (id, command) => (ran.push(command), { status: 200, data: { exitCode: 0, stdout: '', stderr: '' } }),
+    write: async () => ({ status: 200, data: {} }),
+    read: async () => ({ error: 'No such file' }),
+  };
+  const replies = [
+    JSON.stringify({ system: { title: 'CRM', services: [{ name: 'contacts', does: 'contacts', fields: ['name'] }, { name: 'deals', does: 'deals', fields: ['title'] }] } }),
+    '{"publish": "~/site/index.html"}',
+    '{"say": "Your CRM site is set up."}',
+  ];
+  let i = 0;
+  const r = await runTask({ task: 'build a crm website', computer, model: async () => ({ text: replies[Math.min(i++, 2)] }), publish: async () => ({ url: 'x' }) });
+  expect(ran).toEqual([]);
+  expect(r.answer).toStartWith('Nothing was published');
+});
+
+test('a socket run can load the earlier page', async () => {
+  const src = await Bun.file(new URL('../src/browserpod.js', import.meta.url)).text();
+  expect(src).toMatch(/await run\(\{[^\n]*\bloadSite\b/);
+});
+
+test('a computer with no network is never ordered to build a system first', async () => {
+  const system = async (offline) => {
+    let seen = '';
+    await runTask({ task: 'build a crm website', computer: { offline }, model: async (messages) => ((seen ||= messages[0].content), { text: '{"say": "ok"}' }), publish: async () => ({}) });
+    return seen;
+  };
+  expect(await system(false)).toContain('your FIRST action must be the "system" action');
+  expect(await system(true)).not.toContain('your FIRST action must be the "system" action');
 });

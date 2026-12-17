@@ -1,12 +1,22 @@
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { shellPath } from "./shell.js";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
 describe("phone agent testers", () => {
   const wf = read(".github/workflows/agent-testers.yml");
+  it("is valid YAML, like every workflow (GitHub fails each push on one it cannot parse)", () => {
+    const dir = new URL("../.github/workflows/", import.meta.url);
+    for (const file of readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)))
+      expect(() => Bun.YAML.parse(read(`.github/workflows/${file}`)), file).not.toThrow();
+  });
+  it("puts the claude binary in place after installing without scripts", () => {
+    const installs = wf.match(/--ignore-scripts @anthropic-ai\/claude-code@/g);
+    expect(wf.match(/claude-code\/install\.cjs/g)).toHaveLength(installs.length);
+  });
   it("default to Flisk Inference, not Claude", () => {
     expect(wf).toMatch(/llm_base_url:[\s\S]*?default: "https:\/\/inference\.flisk\.si"/);
     expect(wf).toMatch(/model:[\s\S]*?default: flisk-wolf-agent/);
@@ -33,6 +43,6 @@ describe("phone agent testers", () => {
     expect(read("scripts/android/run_agent.sh")).toContain("no report");
   });
   it("setup.sh is valid bash", () => {
-    expect(spawnSync("bash", ["-n", "setup.sh"], { cwd: fileURLToPath(new URL("..", import.meta.url)) }).status).toBe(0);
+    expect(spawnSync(shellPath("bash"), ["-n", "setup.sh"], { cwd: fileURLToPath(new URL("..", import.meta.url)) }).status).toBe(0);
   });
 });

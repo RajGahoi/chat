@@ -13,9 +13,10 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text, Heading} from '@astryxdesign/core/Text';
 import {
   UserIcon, ChartBarIcon, SparklesIcon, CodeBracketSquareIcon, ComputerDesktopIcon, XMarkIcon, SunIcon, QuestionMarkCircleIcon,
-  ClockIcon, KeyIcon, ArrowTopRightOnSquareIcon, ClipboardDocumentIcon, LinkIcon, MagnifyingGlassIcon, MapPinIcon,
+  ClockIcon, KeyIcon, ArrowTopRightOnSquareIcon, ClipboardDocumentIcon, LinkIcon, MagnifyingGlassIcon, MapPinIcon, CloudIcon,
 } from '@heroicons/react/24/outline';
 import {BOOT} from './api.js';
+import {SETUP_FREE_CONNECTORS, SOON_CONNECTORS} from './connector-commands.js';
 
 // The settings dialog, built like the Astryx "settings-dialog" template: a modal with a grouped section list on the left and, on
 // the right, the chosen section as headed cards of rows (icon, label, hint, control).
@@ -88,6 +89,7 @@ function Usage({data, go}) {
       <Group title="Free allowance today">
         {usage.length ? usage.map((u) => {
           const [name, hint] = USAGE[u.key] || [u.key, ''];
+          if (u.unavailable) return <Row key={u.key} icon={ClockIcon} label={name} description="Usage is not available right now." />;
           const left = Math.max(0, u.limit - u.used);
           return <Row key={u.key} icon={ClockIcon} label={name} description={<>{hint}<br />{left} left of {u.limit} · {u.used} used today</>}
             control={<div style={{width: 160}}><ProgressBar label={name} isLabelHidden value={u.used} max={u.limit} variant={u.used >= u.limit ? 'error' : undefined} /></div>} />;
@@ -161,29 +163,37 @@ function GitHub() {
   );
 }
 
-// Connectors: web search and maps need nothing, GitHub uses the sign-in, Linear needs the visitor's own API key (checked with
+const CONNECTOR_ICONS = {search: MagnifyingGlassIcon, maps: MapPinIcon, weather: CloudIcon};
+const connectorNames = new Intl.ListFormat('en');
+
+// Ready connectors can run without setup unless they need sign-in. GitHub uses the sign-in, Linear needs the visitor's own API key (checked with
 // Linear, encrypted before it is stored, never shown again).
 function Connectors({data, reload}) {
   const [key, setKey] = useState('');
   const [msg, setMsg] = useState({text: '', bad: false});
   const [busy, setBusy] = useState(false);
+  const DISCONNECT_MSG = {
+    github: 'GitHub disconnected. Chat can no longer read your pull requests and issues.',
+    linear: 'Linear disconnected. Chat no longer has your Linear key.',
+  };
   const post = useCallback(async (body) => {
     setBusy(true); setMsg({text: '', bad: false});
     try {
       const r = await fetch('/api/connector-key', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
       const j = await r.json().catch(() => ({}));
       if (!r.ok) setMsg({text: 'Not saved: ' + (j.error || 'try again'), bad: true});
-      else { setMsg({text: body.delete ? 'Deleted. Chat no longer has your Linear key.' : 'Saved' + (j.name ? ' for ' + j.name : '') + '. Try saying "my issues".', bad: false}); setKey(''); reload(); }
+      else { setMsg({text: body.delete ? (DISCONNECT_MSG[body.id] || 'Disconnected.') : 'Saved' + (j.name ? ' for ' + j.name : '') + '. Try saying "my issues".', bad: false}); setKey(''); reload(); }
     } catch (_) { setMsg({text: 'Could not reach the server. Try again.', bad: true}); }
     setBusy(false);
   }, [reload]);
   if (!data) return <Text color="secondary">Loading…</Text>;
   return (
     <VStack gap={5}>
-      <Text color="secondary">Type a request and chat answers it straight from the service, without the model. Slack, Google Drive and Notion are still coming soon.</Text>
+      <Text color="secondary">Type a request and chat answers it straight from the service, without the model.</Text>
+      {SOON_CONNECTORS.length > 0 && <Text color="secondary">Coming soon: {connectorNames.format(SOON_CONNECTORS.map((connector) => connector.title))}.</Text>}
       <Group title="Nothing to set up">
-        <Row icon={MagnifyingGlassIcon} label="Web search" description={<>Say <code>search the web for cheap flights</code>. Results come from search.flisk.si.</>} />
-        <Row icon={MapPinIcon} label="Maps" description={<>Say <code>directions from Ljubljana to Bled by bike</code> or <code>find place pharmacy</code>. Maps come from maps.flisk.si.</>} />
+        {SETUP_FREE_CONNECTORS.map((connector) => <Row key={connector.id} icon={CONNECTOR_ICONS[connector.id] || LinkIcon} label={connector.title}
+          description={connector.voice.map((example, i) => <span key={example}>{i > 0 && <br />}<code>{example}</code></span>)} />)}
       </Group>
       <Group title="GitHub">
         <Row icon={CodeBracketSquareIcon} label="GitHub"
@@ -232,11 +242,11 @@ export function SettingsDialog({open, onClose, section, onSection, scheme, setSc
   else if (cur === 'github') body = <GitHub />;
   else body = <Computers />;
   return (
-    <Dialog isOpen={open} onOpenChange={(o) => !o && onClose()} width={920} purpose="info">
+    <Dialog isOpen={open} onOpenChange={(o) => !o && onClose()} width={920} purpose="info" aria-labelledby="settings-title">
       <div className="settings-dialog">
         <div className="settings-head">
           <VStack gap={1}>
-            <Heading level={3}>Settings</Heading>
+            <Heading level={2} id="settings-title">Settings</Heading>
             <Text type="supporting" color="secondary">Your profile, today's usage, the AI behind reviews and the computers that run your tasks.</Text>
           </VStack>
           <Button label="Close settings" variant="ghost" isIconOnly icon={ic(XMarkIcon)} onClick={onClose} />
@@ -250,10 +260,10 @@ export function SettingsDialog({open, onClose, section, onSection, scheme, setSc
               </VStack>
             ))}
           </nav>
-          <main className="settings-pane" aria-label={title}>
-            <Heading level={4}>{title}</Heading>
+          <section className="settings-pane" aria-labelledby="settings-pane-title">
+            <Heading level={3} id="settings-pane-title">{title}</Heading>
             {body}
-          </main>
+          </section>
         </div>
       </div>
     </Dialog>
