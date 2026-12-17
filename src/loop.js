@@ -16,6 +16,10 @@ import { isPdfFile, parseOcrCommand } from './ocr.js';
 
 export { MAX_STEPS };
 // A layout page carries its fonts and a photo, so it may be bigger than a hand-written page.
+function publicationOutput({ url, warning }) {
+  return warning ? { published: url, warning } : { published: url };
+}
+
 export const MAX_LAYOUT_BYTES = 1536 * 1024;
 // One task: a model plans, a computer from fleet does the work, the answer comes back. One task = one computer,
 // started on the first action and always stopped at the end.
@@ -1062,7 +1066,7 @@ export async function runTask({ grade = null, stream = false, decision = null, c
         if (made.error) shown = { error: made.error };
         else {
           links.push(made.url);
-          shown = { published: made.url };
+          shown = publicationOutput(made);
         }
       } else if ((action.type === 'publish' || action.type === 'site' || action.type === 'shop') && ranApp) {
         // An app with a running API is never shipped as a page: a copy of it cannot save anything.
@@ -1095,7 +1099,7 @@ export async function runTask({ grade = null, stream = false, decision = null, c
           if (made.error) shown = { error: made.error };
           else {
             links.push(made.url);
-            shown = { published: made.url };
+            shown = publicationOutput(made);
           }
         }
       } else {
@@ -1117,7 +1121,7 @@ export async function runTask({ grade = null, stream = false, decision = null, c
         : shown.live
           ? `Shared. The running app's public link is ${shown.live}. ${shown.note}`
         : shown.published
-          ? `Published. The live link is ${shown.published}${shown.shopNote ? ` ${shown.shopNote}` : ''}`
+          ? [`Published. The live link is ${shown.published}`, shown.shopNote, shown.warning].filter(Boolean).join(' ')
           : shown.video
             ? `The video is ready. Its link is ${shown.video}`
           : shown.exitCode !== undefined

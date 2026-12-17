@@ -252,7 +252,7 @@ export async function publishSite(env, login, content, origin, limit = MAX_SITE_
   // Shops share the table (ids "shop-..."); they are counted and dropped on their own, never here.
   await env.DB.prepare("DELETE FROM sites WHERE login = ? AND id NOT LIKE 'shop-%' AND id NOT IN (SELECT id FROM sites WHERE login = ? AND id NOT LIKE 'shop-%' ORDER BY created DESC LIMIT ?)").bind(login, login, SITES_PER_LOGIN).run();
   const url = `${(env.APP_ORIGIN || origin).replace(/\/$/, '')}/s/${id}`;
-  const warning = bytes > WARN_SITE_BYTES ? `the page is ${Math.round(bytes / 1024)} KB (over 300 KB): consider shrinking or externalizing large inlined images` : undefined;
+  const warning = bytes > WARN_SITE_BYTES ? `the page is ${bytes} bytes (over ${WARN_SITE_BYTES} bytes): consider shrinking or externalizing large inlined images` : undefined;
   return warning ? { url, warning } : { url };
 }
 
