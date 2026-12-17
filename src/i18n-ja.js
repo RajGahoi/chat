@@ -7,6 +7,12 @@ export { langScript };
 // hreflang links) goes to /ja/ on purpose, and the "English" link on that page goes back to /.
 
 export const JA = {
+  'Drawing a landing page': 'ランディングページを作成中',
+  'Drawing a portfolio page': 'ポートフォリオページを作成中',
+  'Drawing a menu page': 'メニューページを作成中',
+  'Drawing an event page': 'イベントページを作成中',
+  'Drawing a pricing page': '料金ページを作成中',
+  'Drawing a page': 'ページを作成中',
   // header, sidebar
   'Flisk Chat': 'Flisk Chat',
   'New chat': '新しいチャット',
@@ -91,6 +97,7 @@ export const JA = {
   'Tap anything to read what it does, without running it': '何かをタップすると、実行せずに役割を読めます',
   'Explain mode: tap any dashed control to read what it does. Nothing will run.': '説明モード: 破線のコントロールをタップすると役割を読めます。何も実行されません。',
   'Tap anywhere to close': 'どこかをタップして閉じる',
+  'Click anywhere or press Esc to close': 'どこかをクリックするか Esc キーで閉じる',
   'What this does': 'これは何をするか',
   'Earth': '地球',
   'Light': 'ライト',
@@ -120,6 +127,7 @@ export const JA = {
   'Something went wrong.': '問題が発生しました。',
   'Try again': 'もう一度試す',
   'Could not reach Chat. Check your connection and try again.': 'Chat に接続できません。接続を確認して、もう一度お試しください。',
+  'Voice talk cannot use your AI login. Choose another AI.': '音声トークはAIログインを使えません。別のAIを選んでください。',
   'Starting a computer in this tab': 'このタブでコンピューターを起動しています',
   'The computer in this tab stopped before the task finished. Try again.': 'このタブのコンピューターがタスクの完了前に停止しました。もう一度お試しください。',
   'You can attach up to 3 files.': '添付できるのは最大 3 ファイルです。',

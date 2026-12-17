@@ -4,6 +4,12 @@
 import { langScript } from './i18n-script.js';
 
 export const AR = {
+  'Drawing a landing page': 'جارٍ تصميم صفحة هبوط',
+  'Drawing a portfolio page': 'جارٍ تصميم صفحة أعمال',
+  'Drawing a menu page': 'جارٍ تصميم صفحة قائمة',
+  'Drawing an event page': 'جارٍ تصميم صفحة فعالية',
+  'Drawing a pricing page': 'جارٍ تصميم صفحة أسعار',
+  'Drawing a page': 'جارٍ تصميم صفحة',
   "Flisk Chat": "Flisk Chat",
   "The free AI has used its free share for now, so a free backup model answers. To skip the wait, use your own key (Claude, OpenAI or OpenRouter): Choose the AI, then Add my API key.": "استنفد الذكاء الاصطناعي المجاني حصته المجانية لهذا الوقت، لذلك يجيب نموذج احتياطي مجاني. لتجنب الانتظار، استخدم مفتاحك الخاص (Claude أو OpenAI أو OpenRouter): اختر الذكاء الاصطناعي، ثم اضغط إضافة مفتاح API الخاص بي.",
   "The free AI is resting after a limit, using a free backup model": "الذكاء الاصطناعي المجاني يستريح بعد بلوغ الحد، ويستخدم نموذجاً احتياطياً مجانياً",
@@ -306,6 +312,7 @@ export const AR = {
   "Sample products until a public Thor store is connected. Connecting works on your own shops only.": "منتجات تجريبية حتى يتم ربط متجر Thor عام. الربط يعمل على متاجرك الخاصة فقط.",
   "that is not a shop id": "هذا ليس معرّف متجر",
   "Could not reach Chat. Check your connection and try again.": "تعذّر الوصول إلى الدردشة. تحقق من اتصالك وحاول مرة أخرى.",
+  "Voice talk cannot use your AI login. Choose another AI.": "لا يمكن للمحادثة الصوتية استخدام تسجيل دخول الذكاء الاصطناعي الخاص بك. اختر ذكاءً اصطناعيًا آخر.",
   "Close settings": "إغلاق الإعدادات",
   "Search settings": "ابحث في الإعدادات",
   "Settings sections": "أقسام الإعدادات",
@@ -460,6 +467,7 @@ export const AR = {
   "Tap anything to read what it does, without running it": "اضغط على أي شيء لقراءة وظيفته دون تشغيله",
   "Explain mode: tap any dashed control to read what it does. Nothing will run.": "وضع الشرح: اضغط على أي عنصر تحكم منقّط لقراءة وظيفته. لن يتم تشغيل أي شيء.",
   "Tap anywhere to close": "اضغط في أي مكان للإغلاق",
+  "Click anywhere or press Esc to close": "انقر في أي مكان أو اضغط Esc للإغلاق",
   "What this does": "ماذا يفعل هذا",
   "Light": "فاتح",
   "Dark": "داكن",
@@ -828,6 +836,7 @@ export const AR = {
 };
 
 export const AR_PATTERNS = [
+  [/^Look of the page: (.+)$/, (m) => `مظهر الصفحة: ${{ earth: 'الأرض', light: 'فاتح', dark: 'داكن', system: 'حسب النظام' }[String(m[1]).toLowerCase()] || m[1]}`],
   [/^Good (morning|afternoon|evening), (.+)$/, (m) => `${{ morning: "صباح الخير", afternoon: "طاب نهارك", evening: "طاب مساؤك" }[m[1]]}، ${m[2]}`],
   [/^Good (morning|afternoon|evening)$/, (m) => ({ morning: "صباح الخير", afternoon: "طاب نهارك", evening: "طاب مساؤك" })[m[1]]],
   [/^Tap to try: (.+)$/, (m) => `اضغط للتجربة: ${window.__t(m[1])}`],

@@ -42,7 +42,7 @@ export function useUsage(open) {
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('usage ' + r.status))))
       .then((d) => { if (live) setUsage((p) => mergeUsage(p, d.usage)); })
       .catch(() => { if (!live) return; if (again) setTimeout(() => live && read(false), 800); else setUsage((p) => p || []); });
-    read(true);
+    void read(true);
     return () => { live = false; };
   }, [open]);
   return usage;
@@ -50,6 +50,7 @@ export function useUsage(open) {
 
 // One counter. Wide: a full row (icon, name, "N of M left", then "N left" and a bar on the right). Phone: a tile, two to a line.
 function Tile({tile, u, compact, onPick}) {
+  if (u.unavailable) return <div style={{width: compact ? 'calc(50% - 4px)' : '100%', boxSizing: 'border-box', padding: '10px 12px'}}><Text weight="semibold">{tile.title}</Text><br /><Text type="supporting" color="secondary">Usage is not available right now.</Text></div>;
   const left = leftOf(u), level = levelOf(u), out = left === 0;
   const sub = out ? 'Used up today, resets at midnight UTC' : left + ' of ' + u.limit + ' ' + tile.unit + ' left';
   const bar = <ProgressBar label={tile.title} isLabelHidden value={left} max={u.limit} variant={level} />;

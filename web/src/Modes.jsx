@@ -20,7 +20,8 @@ export const ANSWER_MODES = [
 ];
 
 import {ASK_QUESTIONS, frame, readSlash} from './modes-logic.js';
-import {shownText} from './events.js';
+import {shownText, resetText} from './events.js';
+import {plainAnswer} from '../../src/openui-text.js';
 export {ASK_QUESTIONS, frame, readSlash};
 
 // True while ⌘ (or Ctrl) is held for a moment, or a ⌘ shortcut is pressed. Release, or leaving the window, hides it.
@@ -171,6 +172,12 @@ export function AnswerMenu({onClose, onPick, actions = []}) {
 
 // "Ask me first": three short questions the person answers before the AI starts. Skipping sends the task as it is.
 export function AskFirst({task, onDone, onSkip}) {
+  const panel = useRef(null);
+  useEffect(() => {
+    // The composer restores focus after submit. Move it once the questions have mounted.
+    const frame = requestAnimationFrame(() => panel.current?.querySelector('input')?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [task]);
   const [a, setA] = useState(['', '', '']);
   const set = (i, v) => setA((all) => all.map((x, j) => (j === i ? v : x)));
   useEffect(() => {
@@ -179,14 +186,14 @@ export function AskFirst({task, onDone, onSkip}) {
     return () => window.removeEventListener('keydown', h);
   }, [a, onDone, onSkip]);
   return (
-    <div style={{padding: 'var(--spacing-3)'}}>
+    <div ref={panel} style={{padding: 'var(--spacing-3)'}}>
       <VStack gap={2}>
         <HStack gap={2} vAlign="center" hAlign="between">
           <Text weight="semibold">A few quick questions</Text>
           <Text type="caption" color="secondary">All optional</Text>
         </HStack>
         {ASK_QUESTIONS.map((q, i) => (
-          <TextInput key={q} label={q} isLabelHidden placeholder={q} size="sm" value={a[i]} onChange={(v) => set(i, v)} autoFocus={i === 0} />
+          <TextInput key={q} label={q} isLabelHidden placeholder={q} size="sm" value={a[i]} onChange={(v) => set(i, v)} />
         ))}
         <HStack gap={2} vAlign="center">
           <Button label="Start" variant="primary" size="sm" onClick={() => onDone(a)} />
@@ -198,11 +205,17 @@ export function AskFirst({task, onDone, onSkip}) {
   );
 }
 
+// The start of the long answer, in words: never an interface program.
+export const longPreview = (t) => {
+  const text = plainAnswer(shownText(t) || '');
+  return text.length > 400 ? text.slice(0, 400) + '\u2026' : text;
+};
+
 // "Take your time": under the quick answer, a pill shows the long run. Hover or focus opens a card; when it is ready the card
 // opens by itself and Switch (or Option+Enter on the latest one) replaces the quick answer with it.
 export function LongPill({long, onSwitch, isLast}) {
   const [hover, setHover] = useState(false);
-  const {state, switched} = long;
+  const {state, switched, limit} = long;
   const done = state === 'done' && !switched;
   const [pinned, setPinned] = useState(false);
   useEffect(() => { setPinned(done); }, [done]);
@@ -212,8 +225,9 @@ export function LongPill({long, onSwitch, isLast}) {
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
   }, [done, isLast, onSwitch]);
-  const text = shownText(long.t) || '';
-  const label = switched ? 'Showing the long answer' : state === 'done' ? 'Long answer is ready' : state === 'error' ? 'The long answer did not finish' : 'Long answer is cooking\u2026';
+  const text = longPreview(long.t);
+  const limitMsg = limit ? [limit.error, limit.resetsIn ? 'Resets in ' + resetText(limit.resetsIn) + '.' : ''].filter(Boolean).join(' ') : '';
+  const label = switched ? 'Showing the long answer' : state === 'done' ? 'Long answer is ready' : state === 'error' ? (limitMsg || 'The long answer did not finish') : 'Long answer is cooking\u2026';
   const busy = state !== 'done' && state !== 'error' && !switched;
   return (
     <VStack gap={1}>
@@ -221,8 +235,8 @@ export function LongPill({long, onSwitch, isLast}) {
         <ChatMessageBubble variant="ghost" width="100%">
           <Card padding={3}>
             <VStack gap={2}>
-              <Text weight="semibold">{state === 'done' ? 'Long answer' : state === 'error' ? 'It did not finish' : long.t.status || 'Working'}</Text>
-              {text && <Text size="xsm" color="secondary">{text.length > 400 ? text.slice(0, 400) + '\u2026' : text}</Text>}
+              <Text weight="semibold">{state === 'done' ? 'Long answer' : state === 'error' ? (limit ? 'Daily limit reached' : 'It did not finish') : long.t.status || 'Working'}</Text>
+              {(limitMsg || text) && <Text size="xsm" color="secondary">{limitMsg || text}</Text>}
               {done && <HStack gap={2}><Button label={'Switch to this answer  \u2325\u21b5'} size="sm" variant="primary" onClick={onSwitch} /></HStack>}
             </VStack>
           </Card>

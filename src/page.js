@@ -1,6 +1,7 @@
 import { icon, fam } from './icons.js';
 import { EARTH_JS, TEXTURES, earthUsers, orbJs } from './earth.js';
 import { LOGOS } from './logos.js';
+import { siteProgress } from './site-progress.js';
 import { UK_WORDS, RU_WORDS } from './lang.js';
 import { REASONING_CSS, REASONING_JS } from './reasoning.js';
 import { SETTINGS_CSS, SETTINGS_JS, settingsPanel } from './settings-dialog.js';
@@ -8,6 +9,34 @@ import { SETTINGS_CSS, SETTINGS_JS, settingsPanel } from './settings-dialog.js';
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 // JSON inside a <script>: no "</script>" or "<!--" can close it early.
 const inlineJson = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
+
+// /classic cannot draw an interface (docs/adr/0004): each saved openui block is shown as one line instead. The page gets this
+// function's own source, so it uses nothing from outside itself. The fence rules are those of splitUi in openui-text.js.
+export function classicUi(text) {
+  const lines = String(text).split('\n'), out = [];
+  let ui = false, quote = false, other = '';
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n];
+    if (ui) {
+      if (!quote && /^[ \t]*```+[ \t]*\r?$/.test(line)) { ui = false; continue; }
+      for (let i = 0, q = quote ? '"' : ''; i < line.length; i++) {
+        const c = line[i];
+        if (q) { if (c === '\\') i++; else if (c === q) q = ''; }
+        else if (c === '"' || c === "'") q = c;
+        else if (c === '#' || (c === '/' && line[i + 1] === '/')) break;
+        quote = q === '"';
+      }
+      continue;
+    }
+    const m = /^[ \t]*(`{3,}|~{3,})([^\n]*?)\r?$/.exec(line);
+    if (other) { if (m && m[1].indexOf(other) === 0 && !m[2].trim()) other = ''; }
+    else if (/^[ \t]*```[ \t]*(?:openui-lang|openui)[ \t]*\r?$/.test(line)) { ui = true; quote = false; out.push('(Interactive view: open this chat in the new chat)'); continue; }
+    else if (n === lines.length - 1 && line.trim().charAt(0) === '`' && '```openui-lang'.indexOf(line.trim()) === 0) continue;
+    else if (m && !(m[1][0] === '`' && m[2].indexOf('`') >= 0)) other = m[1];
+    out.push(line);
+  }
+  return out.join('\n');
+}
 
 // Providers a user can paste one key for. `url` is where that provider shows API keys.
 export const PROVIDER_CARDS = [
@@ -543,9 +572,11 @@ html .side .newchat,html .side .search{display:flex;align-items:center;justify-c
 `;
 
 const FONTS = '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Geist+Mono:wght@400;500;600&display=swap">';
-const FAVICON = `data:image/svg+xml,${encodeURIComponent(icon('chat', 32).replace(' aria-hidden="true" focusable="false"', ''))}`;
+// The chat bubble, inline on every page and served on its own at /favicon.ico (#627).
+export const FAVICON_SVG = icon('chat', 32).replace(' aria-hidden="true" focusable="false"', '');
+const FAVICON = `data:image/svg+xml,${encodeURIComponent(FAVICON_SVG)}`;
 
-const DESC = 'Flisk Chat: describe a website, an app, a system of services or a task. It runs on a real computer and gives you the result and a live link. Free model, no sign-in needed.';
+const DESC = 'Flisk Chat: describe a website, app, or task. It runs on a real computer and gives you the result and a live link. Free model, no sign-in needed.';
 // iPhone Safari does not shrink the page when the keyboard opens, so the full-height chat hides its
 // message box behind the keyboard. Pin the body to the part of the screen the keyboard leaves visible.
 export const KEYBOARD_FIT = "(function(){var v=window.visualViewport,r=document.documentElement;if(!v)return;function fit(){var b=document.body,kb=v.scale<1.05&&r.clientHeight-v.height>120;" +
@@ -554,28 +585,31 @@ export const KEYBOARD_FIT = "(function(){var v=window.visualViewport,r=document.
 
 // What search engines and link previews read about the home page. /classic and the new page at / both use it (#350).
 const DESC_JA = 'Flisk Chat: ウェブサイト、アプリ、複数サービスのシステム、またはタスクを説明するだけ。本物のコンピューターで実行し、結果と公開リンクをお届けします。無料モデル、ログイン不要。';
-const DESC_HI = 'Flisk Chat: वेबसाइट, ऐप, कई सेवाओं वाला सिस्टम या कोई कार्य बताइए। यह असली कंप्यूटर पर चलता है और आपको नतीजा और सार्वजनिक लिंक देता है। मुफ़्त मॉडल, साइन-इन की ज़रूरत नहीं।';
+const DESC_HI = 'Flisk Chat: वेबसाइट, ऐप या कोई कार्य बताइए। यह असली कंप्यूटर पर चलता है और आपको नतीजा और सार्वजनिक लिंक देता है। मुफ़्त मॉडल, साइन-इन की ज़रूरत नहीं।';
 // The home page in English (at /), Japanese (/ja/) and Hindi (/hi/). Each carries the same hreflang set, and its own canonical link:
 // English stays the default (x-default), and nobody is redirected by language.
 const DESC_ZH = 'Flisk Chat：只需描述网站、应用、多服务系统或任务，它就会在真实的电脑上运行，并把结果和公开链接交给你。免费模型，无需登录。';
-const DESC_DE = 'Flisk Chat: Beschreibe eine Website, eine App, ein System aus mehreren Diensten oder eine Aufgabe. Es läuft auf einem echten Computer und liefert dir das Ergebnis und einen öffentlichen Link. Kostenloses Modell, keine Anmeldung nötig.';
+const DESC_DE = 'Flisk Chat: Beschreibe eine Website, App oder Aufgabe. Es läuft auf einem echten Computer und liefert dir Ergebnis und Link. Kostenlos, ohne Anmeldung.';
 const SEO = {
   en: { url: 'https://chat.flisk.si/', locale: 'en_US', desc: DESC, alt: 'Flisk Chat: open a browser, type, it gets done' },
   ja: { url: 'https://chat.flisk.si/ja/', locale: 'ja_JP', desc: DESC_JA, alt: 'Flisk Chat: ブラウザーを開いて、入力するだけで完了' },
   zh: { url: 'https://chat.flisk.si/zh/', locale: 'zh_CN', desc: DESC_ZH, alt: 'Flisk Chat：打开浏览器，输入，就完成了' },
   de: { url: 'https://chat.flisk.si/de/', locale: 'de_DE', desc: DESC_DE, alt: 'Flisk Chat: Browser öffnen, tippen, erledigt' },
   hi: { url: 'https://chat.flisk.si/hi/', locale: 'hi_IN', desc: DESC_HI, alt: 'Flisk Chat: ब्राउज़र खोलें, लिखें, काम हो जाता है' },
-  uk: { url: 'https://chat.flisk.si/uk/', locale: 'uk_UA', desc: "Flisk Chat: опишіть сайт, застосунок, систему з кількох сервісів або завдання. Воно працює на справжньому комп’ютері й дає результат і публічне посилання. Безкоштовна модель, вхід не потрібен.", alt: "Flisk Chat: відкрий браузер, напиши, готово" },
-  nl: { url: 'https://chat.flisk.si/nl/', locale: 'nl_NL', desc: "Flisk Chat: beschrijf een website, een app, een systeem van meerdere diensten of een taak. Het draait op een echte computer en geeft je het resultaat en een openbare link. Gratis model, geen account nodig.", alt: "Flisk Chat: open een browser, typ, klaar" },
+  uk: { url: 'https://chat.flisk.si/uk/', locale: 'uk_UA', desc: "Flisk Chat: опишіть сайт, застосунок або завдання. Воно працює на справжньому комп’ютері й дає результат і публічне посилання. Безкоштовно, без входу.", alt: "Flisk Chat: відкрий браузер, напиши, готово" },
+  nl: { url: 'https://chat.flisk.si/nl/', locale: 'nl_NL', desc: "Flisk Chat: beschrijf een website, app of taak. Het draait op een echte computer en geeft je het resultaat en een openbare link. Gratis, geen account nodig.", alt: "Flisk Chat: open een browser, typ, klaar" },
   ar: { url: 'https://chat.flisk.si/ar/', locale: 'ar_AR', desc: "Flisk Chat: صِف موقعًا أو تطبيقًا أو نظامًا من عدة خدمات أو مهمةً. يعمل على حاسوب حقيقي ويعطيك النتيجة ورابطًا عامًا. نموذج مجاني، دون تسجيل دخول.", alt: "Flisk Chat: افتح المتصفح واكتب، وينتهي الأمر" },
-  fr: { url: 'https://chat.flisk.si/fr/', locale: 'fr_FR', desc: "Flisk Chat : décrivez un site, une application, un système de plusieurs services ou une tâche. Cela tourne sur un vrai ordinateur et vous donne le résultat et un lien public. Modèle gratuit, sans connexion.", alt: "Flisk Chat : ouvrez un navigateur, tapez, c’est fait" },
-  es: { url: 'https://chat.flisk.si/es/', locale: 'es_ES', desc: "Flisk Chat: describe un sitio web, una app, un sistema de varios servicios o una tarea. Se ejecuta en un ordenador real y te da el resultado y un enlace público. Modelo gratuito, sin registro.", alt: "Flisk Chat: abre el navegador, escribe, listo" },
+  fr: { url: 'https://chat.flisk.si/fr/', locale: 'fr_FR', desc: "Flisk Chat : décrivez un site, une app ou une tâche. Cela tourne sur un vrai ordinateur et vous donne le résultat et un lien public. Gratuit, sans connexion.", alt: "Flisk Chat : ouvrez un navigateur, tapez, c’est fait" },
+  da: { url: 'https://chat.flisk.si/da/', locale: 'da_DK', desc: "Flisk Chat: beskriv en hjemmeside, app eller opgave. Den kører på en rigtig computer og giver dig resultatet og et offentligt link. Gratis, uden tilmelding.", alt: "Flisk Chat: åbn browseren, skriv, færdig" },
+  tr: { url: 'https://chat.flisk.si/tr/', locale: 'tr_TR', desc: "Flisk Chat: bir web sitesi, uygulama ya da görev anlat. Gerçek bir bilgisayarda çalışır, sonucu ve açık bir bağlantı verir. Ücretsiz, kayıt yok.", alt: "Flisk Chat: tarayıcıyı aç, yaz, iş bitsin" },
+  es: { url: 'https://chat.flisk.si/es/', locale: 'es_ES', desc: "Flisk Chat: describe un sitio web, app o tarea. Se ejecuta en un ordenador real y te da el resultado y un enlace público. Gratis y sin registro.", alt: "Flisk Chat: abre el navegador, escribe, listo" },
 };
-export const seoHead = (lang = 'en') => {
+export const seoHead = (lang = 'en', title = 'Flisk Chat') => {
   const { url, locale, desc, alt } = SEO[lang] || SEO.en;
+  const safeTitle = esc(title);
   const alternates = Object.entries(SEO).map(([l, v]) => `<link rel="alternate" hreflang="${l}" href="${v.url}">`).join('') + '<link rel="alternate" hreflang="x-default" href="https://chat.flisk.si/">';
   const others = Object.values(SEO).filter((v) => v.locale !== locale).map((v) => `<meta property="og:locale:alternate" content="${v.locale}">`).join('');
-  return `<meta name="robots" content="index,follow"><link rel="canonical" href="${url}">${alternates}<meta property="og:title" content="Flisk Chat"><meta property="og:description" content="${desc}"><meta property="og:url" content="${url}"><meta property="og:type" content="website"><meta property="og:locale" content="${locale}">${others}<meta property="og:image" content="https://chat.flisk.si/og.png?v=1"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${alt}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Flisk Chat"><meta name="twitter:description" content="${desc}"><meta name="twitter:image" content="https://chat.flisk.si/og.png?v=1"><meta name="description" content="${desc}">`;
+  return `<meta name="robots" content="index,follow"><link rel="canonical" href="${url}">${alternates}<meta property="og:title" content="${safeTitle}"><meta property="og:description" content="${desc}"><meta property="og:url" content="${url}"><meta property="og:type" content="website"><meta property="og:locale" content="${locale}">${others}<meta property="og:image" content="https://chat.flisk.si/og.png?v=1"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${alt}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${safeTitle}"><meta name="twitter:description" content="${desc}"><meta name="twitter:image" content="https://chat.flisk.si/og.png?v=1"><meta name="description" content="${desc}">`;
 };
 export const SEO_HEAD = seoHead('en');
 export const ICON_HEAD = `<link rel="icon" href="${FAVICON}"><link rel="apple-touch-icon" href="/apple-touch-icon.png">`;
@@ -609,9 +643,11 @@ h1{font:600 32px/1.2 var(--sans);letter-spacing:-.02em;margin:28px 0 8px}p{color
 .btn{display:inline-block;padding:8px 16px;background:var(--green);color:#fff;text-decoration:none;border-radius:var(--radius);font-weight:500}
 `;
 
-export const notFoundPage = (title = 'Page not found', text = 'Nothing lives at this address.') =>
+export const compactMessagePage = (title, text) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>${esc(title)} · chat</title><meta name="robots" content="noindex"><link rel="icon" href="/favicon.ico"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><style>${NOT_FOUND_CSS}</style></head><body><main id="main" class="col"><a class="logo" href="/"><b>chat<span>.</span>flisk</b></a><h1>${esc(title)}</h1><p>${esc(text)}</p><a class="btn" href="/">Back to chat</a></main></body></html>`;
 
+export const notFoundPage = (title = 'Page not found', text = 'Nothing lives at this address.') =>
+  compactMessagePage(title, text);
 
 // Where a person manages the AI behind their pull request reviews (@flisk-chat review). The key is never shown again.
 // The looks a person can pick under the box. A new visitor gets Earth (see index.js), kept in the chat_theme cookie.
@@ -675,7 +711,8 @@ const picture=(src,alt)=>{const f=node('figure','gimg'),a=document.createElement
     const u=URL.createObjectURL(b),im2=new Image();im2.onload=()=>{const c=document.createElement('canvas');c.width=c.height=1024;c.getContext('2d').drawImage(im2,0,0,1024,1024);URL.revokeObjectURL(u);c.toBlob((p)=>p?give(p,'png'):give(b,'svg'),'image/png');};im2.onerror=()=>give(b,'svg');im2.src=u;
   }catch(e){window.open(src,'_blank','noopener');}};
   bar.appendChild(sv);f.append(a,bar);return f;};
-const md=(n,text)=>{n.textContent='';const L=String(text).split('\\n');let i=0;
+${classicUi.toString()}
+const md=(n,text)=>{n.textContent='';const L=classicUi(text).split('\\n');let i=0;
   const cells=(l)=>l.trim().replace(/^\\|/,'').replace(/\\|$/,'').split('|').map(c=>c.trim());
   while(i<L.length){const l=L[i];
     if(!l.trim()){i++;continue;}
@@ -713,7 +750,7 @@ const WIDGET_DRAW={
   web(d){const c=node('div','wg wgweb');c.appendChild(node('span','','Read '+d.host+(d.count?' ('+d.count+' items)':'')));return c;},
   weather(d){const c=node('div','wg wgw');
     const top=node('div','wtop'),big=node('div','wbig');big.appendChild(skyIcon(d.now.icon,56));big.appendChild(node('span','wtemp',fmtT(d.now.temp)));big.appendChild(node('span','wunit',d.unit));
-    const meta=node('div','wmeta');[d.now.sky,'Feels like '+fmtT(d.now.feels),'Humidity '+(d.now.humidity==null?'–':d.now.humidity+'%'),'Wind '+(d.now.wind==null?'–':Math.round(d.now.wind)+' '+d.wind)].forEach(t=>meta.appendChild(node('span','',t)));
+    const meta=node('div','wmeta');[d.now.sky,'Feels like '+fmtT(d.now.feels),d.now.humidity==null?null:'Humidity '+d.now.humidity+'%','Wind '+(d.now.wind==null?'–':Math.round(d.now.wind)+' '+d.wind)].filter(t=>t!=null).forEach(t=>meta.appendChild(node('span','',t)));
     top.append(big,meta,node('div','wplace',d.place));c.appendChild(top);
     const ts=d.hours.map(h=>h.temp).filter(v=>v!=null);
     if(ts.length>1){const lo=Math.min.apply(null,ts),hi=Math.max.apply(null,ts),W=560,H=70,pad=14,n=d.hours.length;
@@ -833,7 +870,7 @@ let c0=false;try{c0=localStorage.getItem('chat_side_col')==='1';}catch(e){}if(c0
 $('sidecollapse').onclick=()=>setC(true);$('sideexpand').onclick=()=>setC(false);}
 // Older turns fold into one short summary kept with the chat in this browser; the model sees it plus the last few messages.
 async function roll(){const upto=history.length-6;if(memoBusy||upto-memoN<6)return;memoBusy=true;const id=chatId,from=memoN;try{const r=await fetch('/api/memo',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({memo,msgs:history.slice(from,upto).map(m=>({role:m.role,content:m.content})),ai:{ai:aiSel.value,key:byoKey.value,model:cur.model||fixModel(byoModel.value.trim()).model}})});const b=await r.json().catch(()=>({}));if(r.ok&&b.memo&&id===chatId){memo=b.memo;memoN=upto;saveChat();}}catch(e){}memoBusy=false;}
-function newChat(){history=[];chatLang='';memo='';memoN=0;go.disabled=false;treeAnswer=null;box.placeholder='What should it do?';chatId=null;talk.textContent='';setup.hidden=true;signin.hidden=true;chatting(false);drawHist();box.focus();}
+function newChat(){history=[];chatLang='';memo='';memoN=0;go.disabled=false;treeAnswer=null;attached=[];drawFiles();box.placeholder='What should it do?';chatId=null;talk.textContent='';setup.hidden=true;signin.hidden=true;chatting(false);drawHist();box.focus();}
 // Result cards for a finished website or video. Built in run() and again when a saved chat is reopened, from the link in its answer.
 function siteCard(link){const r=node('div','result');r.innerHTML=IC.website.replace('<svg ','<svg width="34" height="34" style="border-radius:var(--radius);flex:none" aria-hidden="true" ')+'<div class="rt"><b></b><div class="url"></div></div>';r.querySelector('b').textContent=link.indexOf('/s/')>0&&link.indexOf('chat.flisk.si')>0?'Your page is live':'Your app is live: the real website and API';r.querySelector('.url').textContent=link.replace(/^https?:\\/\\//,'');
   const cp=node('button','btn','Copy link');cp.type='button';cp.onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(link).then(()=>{cp.textContent='Copied';setTimeout(()=>cp.textContent='Copy link',1500);});};
@@ -868,7 +905,8 @@ let cur=MODELS[0],railOn='';
 const orModel=(id,name,ppm,ctx)=>({id:'or:'+id,name:(name||id.split('/').pop()).replace(/^[^:]*: /,''),provider:'openrouter',providerName:'OpenRouter',description:id+(ctx?' · '+Math.round(ctx/1000)+'K context':''),price:ppm===0?'free':ppm<1?'$':ppm<5?'$$':'$$$',free:false,key:'openrouter',model:id,orFree:ppm===0});
 let OR=[];
 try{const v=sessionStorage.getItem('chat_model');const m=MODELS.find(x=>x.id===v)||(v&&v.indexOf('or:')===0?orModel(v.slice(3),'',1,0):null);if(m)cur=m;}catch(e){}
-const svgAt=(svg,size)=>svg.replace('<svg ','<svg width="'+size+'" height="'+size+'" aria-hidden="true" ');
+let svgN=0;
+const svgAt=(svg,size)=>{const n=++svgN;return svg.replace('<svg ','<svg width="'+size+'" height="'+size+'" aria-hidden="true" ').replace(/id="([^"]+)"/g,'id="$1-'+n+'"').replace(/url[(]#([^)]+)[)]/g,'url(#$1-'+n+')');};
 const tile=(m,size)=>m.provider==='flisk'?svgAt(IC.wolf,size):LG[m.provider]?'<span class="lg" style="width:'+size+'px;height:'+size+'px" aria-hidden="true"><img src="'+LG[m.provider]+'" alt=""></span>':'<span class="lt" aria-hidden="true">'+((m.providerName||'?').replace(/[^A-Z]/g,'').slice(0,2)||(m.providerName||'?')[0])+'</span>';
 const providers=[...new Map(MODELS.map(m=>[m.provider,m])).values()];
 function drawRail(){rail.textContent='';const all=node('button');all.type='button';all.title='All models';all.setAttribute('aria-label','All models');all.setAttribute('aria-pressed',String(!railOn));all.innerHTML='<span class="lt" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M1 1h5v5H1zM8 1h5v5H8zM1 8h5v5H1zM8 8h5v5H8z" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></span><span>All</span>';all.onclick=()=>{railOn='';drawRail();drawList();};rail.appendChild(all);
@@ -1014,14 +1052,17 @@ document.querySelectorAll('.card form').forEach(f=>f.onsubmit=async(e)=>{
 });
  // Attached files: read in the browser, sent with the task, written to the computer before the first step.
 let attached=[];const fileBox=$('files'),fileIn=$('fileIn');
-const drawFiles=()=>{fileBox.textContent='';attached.forEach((f,i)=>{const c=node('span','fchip',f.name+' ');const x=node('button','','×');x.type='button';x.title='Remove '+f.name;x.onclick=()=>{attached.splice(i,1);drawFiles();};c.appendChild(x);fileBox.appendChild(c);});};
+// Only the chips are redrawn: the notice from fileNote shares this box and must outlive each file finishing to read.
+const drawFiles=()=>{fileBox.querySelectorAll('.fchip').forEach(c=>c.remove());const nt=fileBox.querySelector('.fnote');attached.forEach((f,i)=>{const c=node('span','fchip',f.name+' ');const x=node('button','','×');x.type='button';x.title='Remove '+f.name;x.onclick=()=>{attached.splice(i,1);drawFiles();};c.appendChild(x);fileBox.insertBefore(c,nt);});};
 const TEXTY=['txt','md','csv','json','js','ts','py','html','css','xml','yml','yaml','log','sh','sql','tsv','toml','ini','rb','go','rs','java','c','cpp','h'];
 $('attach').onclick=()=>fileIn.click();
 const fileNote=(t)=>{const n=node('span','fnote',T(t));fileBox.appendChild(n);setTimeout(()=>n.remove(),5000);};
-fileIn.onchange=()=>{[...fileIn.files].forEach(f=>{if(attached.length>=3){fileNote('You can attach up to 3 files.');return;}if(f.size>5*1024*1024){fileNote(f.name+' is over 5 MB.');return;}if(attached.reduce((n,a)=>n+(a.size||0),0)+f.size>5*1024*1024){fileNote('Attached files can be 5 MB in all.');return;}
+// Decimal megabytes, rounded up, so a turned-away file never reads as the limit itself. Same text as web/src/attach.js.
+const MB=(b)=>Math.ceil(b/1e5)/10+' MB',LIM='Files can total up to 5 MB.';
+fileIn.onchange=()=>{const picked=[...fileIn.files],room=Math.max(0,3-attached.length),left=picked.slice(room).map(f=>f.name),no=[],kept=[];let used=attached.reduce((n,a)=>n+(a.size||0),0);picked.slice(0,room).forEach(f=>{if(f.size>5e6){no.push(f.name+' is '+MB(f.size)+'. '+LIM);return;}if(used+f.size>5e6){no.push(f.name+' would make '+MB(used+f.size)+' in all. '+LIM);return;}used+=f.size;kept.push(f.name);
   const ext=(f.name.split('.').pop()||'').toLowerCase(),text=TEXTY.indexOf(ext)>=0||(f.type||'').indexOf('text/')===0,r=new FileReader();
   r.onload=()=>{let c=String(r.result||'');if(!text)c=c.slice(c.indexOf(',')+1);attached.push({name:f.name,type:f.type||'',size:f.size,content:c,b64:!text});drawFiles();};r.onerror=()=>fileNote('Could not read '+f.name+'.');
-  if(text)r.readAsText(f);else r.readAsDataURL(f);});fileIn.value='';};
+  if(text)r.readAsText(f);else r.readAsDataURL(f);});if(left.length)no.push((kept.length?'Attached '+kept.join(', ')+'. ':'')+'Left out '+left.join(', ')+' (3 files at most).');if(no.length)fileNote(no.join(' '));fileIn.value='';};
 // Voice. The mic records in the browser and chat writes it down on the server (Whisper), so it works in every browser.
 // With Voice on, a spoken task is sent by itself and each answer is read aloud, a sentence at a time (Chrome stops
 // reading one long text after about 15 seconds).
@@ -1326,6 +1367,7 @@ async function run(task){
   const podNow=podNext;podNext=false;
   go.disabled=true;chatting(true);closePop();
   const sendFiles=attached;attached=[];drawFiles();
+  const asked=history[history.length-1];if(asked&&asked.role==='user'&&(sendFiles.length||history.some(m=>m.hadFiles))){asked.hadFiles=true;saveChat();}
   {const lu=history[history.length-1];if(sendFiles.length&&lu&&lu.role==='user')lu.files=sendFiles.map(f=>f.name);}
   if(sendFiles.length){const us=talk.querySelectorAll('.u'),u=us[us.length-1];if(u){const fl=node('div','ufiles');sendFiles.forEach(f=>{const c=node('span','fchip');if(f.b64&&/^image[/]/.test(f.type)){const im=document.createElement('img');im.src='data:'+f.type+';base64,'+f.content;im.alt='';c.appendChild(im);}c.appendChild(node('span','',f.name));fl.appendChild(c);});u.appendChild(fl);}}
   const blind=sendFiles.some(f=>f.b64&&/^image[/]/.test(f.type))&&!canSee();
@@ -1351,7 +1393,7 @@ async function run(task){
     else if(ev.type==='read')step('Read '+code(ev.path),'','file');
     else if(ev.type==='publish'){step('Publishing '+code(ev.path),'','upload');ws.textContent='Publishing';}
     else if(ev.type==='worker'){step('Running '+code(ev.path)+' as a Worker in this tab','','server');const w=workerCard(ev);if(w){turn.appendChild(w);down();}}
-    else if(ev.type==='site'){step('Drawing a '+txt(ev.layout)+' page: '+txt(ev.title),'','layers');ws.textContent='Publishing';}
+    else if(ev.type==='site'){step(txt(T((${siteProgress.toString()})(ev.layout)))+': '+txt(ev.title),'','layers');ws.textContent='Publishing';}
     else if(ev.type==='image_start'){step('Drawing the picture','','image');ws.textContent='Drawing the picture';}
     else if(ev.type==='photo'){step('Drawing the photo for the page','','image');ws.textContent='Drawing the photo';}
     else if(ev.type==='share'){step('Giving the running app a public link (port '+Number(ev.port)+')','','upload');ws.textContent='Sharing the app';}

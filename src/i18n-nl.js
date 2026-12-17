@@ -4,6 +4,12 @@
 import { langScript } from './i18n-script.js';
 
 export const NL = {
+  'Drawing a landing page': 'Een landingspagina ontwerpen',
+  'Drawing a portfolio page': 'Een portfoliopagina ontwerpen',
+  'Drawing a menu page': 'Een menupagina ontwerpen',
+  'Drawing an event page': 'Een evenementpagina ontwerpen',
+  'Drawing a pricing page': 'Een prijzenpagina ontwerpen',
+  'Drawing a page': 'Een pagina ontwerpen',
   "Flisk Chat": "Flisk Chat",
   "The free AI has used its free share for now, so a free backup model answers. To skip the wait, use your own key (Claude, OpenAI or OpenRouter): Choose the AI, then Add my API key.": "De gratis AI heeft voorlopig zijn gratis aandeel gebruikt, dus antwoordt een gratis reservemodel. Om de wachttijd over te slaan, gebruik je je eigen sleutel (Claude, OpenAI of OpenRouter): kies de AI en klik dan op Mijn API-sleutel toevoegen.",
   "The free AI is resting after a limit, using a free backup model": "De gratis AI rust even na een limiet en gebruikt een gratis reservemodel",
@@ -306,6 +312,7 @@ export const NL = {
   "Sample products until a public Thor store is connected. Connecting works on your own shops only.": "Voorbeeldproducten totdat een openbare Thor-store is verbonden. Verbinden werkt alleen voor je eigen shops.",
   "that is not a shop id": "dat is geen shop-ID",
   "Could not reach Chat. Check your connection and try again.": "Chat was niet bereikbaar. Controleer je verbinding en probeer het opnieuw.",
+  "Voice talk cannot use your AI login. Choose another AI.": "Voice talk kan je AI-login niet gebruiken. Kies een andere AI.",
   "Close settings": "Instellingen sluiten",
   "Search settings": "Instellingen zoeken",
   "Settings sections": "Instellingsonderdelen",
@@ -460,6 +467,7 @@ export const NL = {
   "Tap anything to read what it does, without running it": "Tik op iets om te lezen wat het doet, zonder het uit te voeren",
   "Explain mode: tap any dashed control to read what it does. Nothing will run.": "Uitlegmodus: tik op een gestippeld bedieningselement om te lezen wat het doet. Er wordt niets uitgevoerd.",
   "Tap anywhere to close": "Tik ergens om te sluiten",
+  "Click anywhere or press Esc to close": "Klik ergens of druk op Esc om te sluiten",
   "What this does": "Wat dit doet",
   "Light": "Licht",
   "Dark": "Donker",
@@ -828,6 +836,7 @@ export const NL = {
 };
 
 export const NL_PATTERNS = [
+  [/^Look of the page: (.+)$/, (m) => `Uiterlijk van de pagina: ${{ earth: 'Aarde', light: 'Licht', dark: 'Donker', system: 'Systeem' }[String(m[1]).toLowerCase()] || m[1]}`],
   [/^Good (morning|afternoon|evening), (.+)$/, (m) => `${{ morning: "Goedemorgen", afternoon: "Goedemiddag", evening: "Goedenavond" }[m[1]]}, ${m[2]}`],
   [/^Good (morning|afternoon|evening)$/, (m) => ({ morning: "Goedemorgen", afternoon: "Goedemiddag", evening: "Goedenavond" })[m[1]]],
   [/^Tap to try: (.+)$/, (m) => `Tik om te proberen: ${window.__t(m[1])}`],
