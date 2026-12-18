@@ -99,6 +99,16 @@ describe('website task end to end', () => {
     expect(page.headers.get('x-robots-tag')).toContain('noindex');
   });
 
+  test("a guest's page bar does not show the internal anon id; a signed-in author is still named (#584)", async () => {
+    const e = env();
+    const guest = await publishSite(e, 'anon-21191230bf4f6e4a', '<html><body>hi</body></html>', ORIGIN);
+    const text = await (await handle(new Request(guest.url), e, {})).text();
+    expect(text).toContain('Made with Flisk Chat · Avoid entering private information.');
+    expect(text).not.toContain('anon-');
+    const author = await publishSite(e, 'octo', '<html><body>hi</body></html>', ORIGIN);
+    expect(await (await handle(new Request(author.url), e, {})).text()).toContain('Made with Flisk Chat by @octo · ');
+  });
+
   test('a site expires after 7 days and unknown ids are 404', async () => {
     const e = env();
     const made = await publishSite(e, 'octo', '<html><body>hi</body></html>', ORIGIN);
@@ -156,6 +166,24 @@ describe('safety', () => {
     const cookie = await authed(e);
     expect((await post(e, w, '/api/run', { task: 'x' }, cookie, { origin: 'https://evil.test' })).status).toBe(403);
     expect((await handle(new Request(`${ORIGIN}/api/run`, { headers: { cookie } }), e, { fetchImpl: w.fetchImpl })).status).toBe(403);
+  });
+  test('unknown API paths return JSON 404 before authentication', async () => {
+    const e = env();
+    const w = world();
+
+    for (const path of ['/api', '/api/', '/api/nosuchxyz']) {
+      const res = await handle(new Request(`${ORIGIN}${path}`), e, { fetchImpl: w.fetchImpl });
+      expect(res.status).toBe(404);
+      expect(res.headers.get('content-type')).toContain('application/json');
+      expect(await res.json()).toEqual({ error: 'not found' });
+    }
+  });
+
+  test('OPTIONS on known API paths does not require authentication', async () => {
+    const e = env();
+    const res = await handle(new Request(`${ORIGIN}/api/run`, { method: 'OPTIONS' }), e);
+
+    expect(res.status).toBe(204);
   });
 
   test('a forged session cookie is not a session', async () => {
@@ -368,24 +396,32 @@ describe('service binding to inference', () => {
     const e = env({ INFERENCE: { fetch: async () => new Response('{}', { status: 401 }) } });
     const w = world();
     const res = await handle(new Request(`${ORIGIN}/health`), e, { fetchImpl: async () => new Response('{}', { status: 200 }) });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(503);
     const r = await res.json();
-    expect(r).toMatchObject({ ok: true, fleet: { status: 200 }, inference: { status: 401 } });
+    expect(r).toMatchObject({ ok: false, fleet: { status: 200, ok: true }, inference: { status: 401, ok: false } });
     expect(Number.isNaN(Date.parse(r.checkedAt))).toBe(false);
+  });
+  test('/health probes only addresses that need no key (#633)', async () => {
+    resetHealthCache();
+    const seen = [];
+    const up = async (u) => (seen.push(u), new Response('{}', { status: 200 }));
+    const res = await handle(new Request(`${ORIGIN}/health`), env({ INFERENCE: { fetch: up } }), { fetchImpl: up });
+    expect(res.status).toBe(200);
+    expect(seen).toContain('https://inf.test/health');
   });
   test('/health answers 503 when fleet cannot be reached (#356)', async () => {
     resetHealthCache();
     const e = env({ INFERENCE: { fetch: async () => new Response('{}', { status: 401 }) } });
     const res = await handle(new Request(`${ORIGIN}/health`), e, { fetchImpl: async () => { throw new Error('down'); } });
     expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ ok: false, fleet: { status: 0 }, inference: { status: 401 } });
+    expect(await res.json()).toMatchObject({ ok: false, fleet: { status: 0, ok: false }, inference: { status: 401, ok: false } });
   });
   test('/health answers 503 when inference returns a 5xx (#356)', async () => {
     resetHealthCache();
     const e = env({ INFERENCE: { fetch: async () => new Response('bad gateway', { status: 502 }) } });
     const res = await handle(new Request(`${ORIGIN}/health`), e, { fetchImpl: async () => new Response('{}', { status: 200 }) });
     expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ ok: false, fleet: { status: 200 }, inference: { status: 502, body: 'bad gateway' } });
+    expect(await res.json()).toMatchObject({ ok: false, fleet: { status: 200, ok: true }, inference: { status: 502, ok: false, body: 'bad gateway' } });
   });
   test('/health runs fleet and inference probes concurrently and caches results for 10 seconds (#165)', async () => {
     resetHealthCache();
@@ -403,7 +439,7 @@ describe('service binding to inference', () => {
         fleetStarted = false;
         return new Response('{}', { status: 200 });
       }
-      return new Response('{}', { status: 401 });
+      return new Response('{}', { status: 200 });
     };
 
     const inferenceFetch = async (url) => {
@@ -412,7 +448,7 @@ describe('service binding to inference', () => {
       if (fleetStarted) overlapped = true;
       await new Promise((r) => setTimeout(r, 20));
       inferenceStarted = false;
-      return new Response('{}', { status: 401 });
+      return new Response('{}', { status: 200 });
     };
 
     const e = env({ INFERENCE: { fetch: inferenceFetch } });
@@ -422,7 +458,7 @@ describe('service binding to inference', () => {
     const res1 = await handle(new Request(`${ORIGIN}/health`), e, { fetchImpl, now: t0 });
     expect(res1.status).toBe(200);
     const body1 = await res1.json();
-    expect(body1).toMatchObject({ ok: true, fleet: { status: 200 }, inference: { status: 401 } });
+    expect(body1).toMatchObject({ ok: true, fleet: { status: 200, ok: true }, inference: { status: 200, ok: true } });
     expect(body1.checkedAt).toBe(new Date(t0).toISOString());
     expect(overlapped).toBe(true);
     expect(calls.length).toBe(2);
@@ -449,8 +485,8 @@ describe('service binding to inference', () => {
     expect(res.status).toBe(503);
     const r = await res.json();
     expect(r.ok).toBe(false);
-    expect(r.fleet).toEqual({ status: 0, error: 'request failed' });
-    expect(r.inference).toMatchObject({ status: 200 });
+    expect(r.fleet).toEqual({ status: 0, ok: false, error: 'request failed' });
+    expect(r.inference).toMatchObject({ status: 200, ok: true });
   });
 });
 
@@ -683,10 +719,13 @@ describe('attached files', () => {
     const content = 'QUJD'.repeat(150_000); // 600k base64 characters
     const r = await putFile(computer, 'p', { path: 'big.bin', content, b64: true });
     expect(r.error).toBeUndefined();
-    expect(writes.map((w) => w[0])).toEqual(['big.bin.part0', 'big.bin.part1', 'big.bin.part2']);
-    expect(writes.every((w) => w[1].length <= 256 * 1024 && w[1].length % 4 === 0)).toBe(true);
+    const names = [0, 1, 2, 3, 4, 5, 6].map((n) => `big.bin.part${n}`);
+    expect(writes.map((w) => w[0])).toEqual(names);
+    // One part travels as one command argument on some computers (Upstash): Linux refuses an argument over 128 KB.
+    expect(writes.every((w) => w[1].length <= 100_000 && w[1].length % 4 === 0)).toBe(true);
     expect(writes.map((w) => w[1]).join('')).toBe(content);
-    expect(runs).toEqual(["cat 'big.bin.part0' 'big.bin.part1' 'big.bin.part2' | base64 -d > 'big.bin' && rm 'big.bin.part0' 'big.bin.part1' 'big.bin.part2'"]);
+    const list = names.map((n) => `'${n}'`).join(' ');
+    expect(runs).toEqual([`cat ${list} | base64 -d > 'big.bin' && rm ${list}`]);
   });
   test('a big text file is cut by characters so no multi-byte character is split, and a failed join is reported', async () => {
     const writes = [];
@@ -694,7 +733,7 @@ describe('attached files', () => {
     const content = '😀'.repeat(100_000); // 400 KB of 4-byte characters
     const r = await putFile(computer, 'p', { path: 'big.txt', content, b64: false });
     expect(writes.length).toBeGreaterThan(1);
-    expect(writes.every((w) => new TextEncoder().encode(w).length <= 256 * 1024 && !/[\ud800-\udbff]$/.test(w))).toBe(true);
+    expect(writes.every((w) => new TextEncoder().encode(w).length <= 100_000 && !/[\ud800-\udbff]$/.test(w))).toBe(true);
     expect(writes.join('')).toBe(content);
     expect(r.error).toContain('disk full');
   });
@@ -765,7 +804,7 @@ test('the model box keeps the full OpenRouter list, never sends an empty model, 
   expect(page).toContain('fixModel(byoModel.value.trim()).model||byoModel.value.trim()');
   expect(page).not.toContain("Did you mean: '+f.near.join(', ')+'?';byWarn");
   expect(page).not.toContain("errMsg(f.name+' is over 150 KB.')");
-  expect(page).toContain("f.size>5*1024*1024");
+  expect(page).toContain("f.size>5e6");
 });
 
 test('a reopened chat rebuilds the website and video cards from the links in its answer', async () => {
@@ -917,6 +956,102 @@ describe('step budget', () => {
     await runTask2({ task: 'x', model: async (m) => ((sys ??= m[0].content), { text: '{"say":"ok"}' }), computer, maxSteps: 16 });
     expect(sys).toContain('After at most 15 actions');
   });
+
+  describe('keeping written files', () => {
+    const fileComputer = (files = {}) => ({
+      start: async () => ({ data: { id: 'p', provider: 'x' } }),
+      write: async (_, path, content) => ((files[path.split('/').pop()] = content), { data: {} }),
+      read: async (_, path) => { const content = files[path.split('/').pop()]; return content == null ? { error: 'no such file' } : { data: { content, encoding: 'utf8' } }; },
+      run: async () => ({ data: { exitCode: 0, stdout: '', stderr: '' } }),
+      stop: async () => ({ status: 200 }),
+    });
+    const writes = [
+      '{"write":{"path":"index.html","content":"<link rel=\\"stylesheet\\" href=\\"styles.css\\"><h1>Counter</h1>"}}',
+      '{"write":{"path":"styles.css","content":"h1{color:red}"}}',
+    ];
+    // A reply that is a string is the model's text; an object is the whole model result, an Error is thrown.
+    const run = async (replies, { task = 'make a click counter page', maxSteps = 3, computer = {}, publishError = '', ...extra } = {}) => {
+      const published = [];
+      const events = [];
+      const r = await runTask2({
+        task, maxSteps, computer: { ...fileComputer(), ...computer }, wait: async () => {}, emit: (e) => events.push(e),
+        model: async () => { const x = replies.shift(); if (x instanceof Error) throw x; return typeof x === 'string' ? { text: x } : x; },
+        publish: async (html) => (publishError ? { error: publishError } : (published.push(html), { url: 'https://chat.flisk.si/s/abc' })),
+        ...extra,
+      });
+      return { ...r, published, events };
+    };
+
+    for (const [task, end] of [
+      ['Build a counter page but do not publish it', '{"run":"ls"}'],
+      ['Build a counter page and keep it private', { error: 'limit reached', kind: 'limit' }],
+      ['Build a counter page, don’t publish it', new Error('boom')],
+      ['Build a counter page without publishing it', '{"say":"Almost done."}'],
+    ]) {
+      test(`an unfinished page respects the request: ${task}`, async () => {
+        const r = await run([...writes, end], { task });
+        expect(r.published).toHaveLength(0);
+        expect(r.links).toEqual([]);
+        expect(r.events.some((event) => event.type === 'pod_stopped')).toBe(true);
+        if (typeof end !== 'string') expect(r.error).toBeTruthy();
+      });
+    }
+
+    test('a chat with a file attached earlier is not published on its own (#930)', async () => {
+      const r = await run([...writes, '{"run":"ls"}'], { history: [{ role: 'user', content: 'read my notes', hadFiles: true }, { role: 'assistant', content: 'Done.' }] });
+      expect(r.published).toHaveLength(0);
+    });
+
+    for (const [name, lastReply] of [['another action', '{"run":"ls"}'], ['a web search', '{"search":"click counter"}'], ['text that is not JSON', 'almost'], ['words', '{"say":"Almost done."}']]) {
+      test(`out of steps with ${name} as the last reply publishes the written page`, async () => {
+        const r = await run([...writes, lastReply]);
+        expect(r.published).toHaveLength(1);
+        expect(r.published[0]).toContain('h1{color:red}');
+        expect(r.answer).toContain('https://chat.flisk.si/s/abc');
+        expect(r.links).toEqual(['https://chat.flisk.si/s/abc']);
+      });
+    }
+
+    const plain = '{"write":{"path":"index.html","content":"<h1>Counter</h1>"}}';
+    const appWrite = '{"write":{"path":"app.js","content":"count()"}}';
+    const linksApp = '{"write":{"path":"index.html","content":"<h1>Counter</h1><script src=\\"app.js\\"></script>"}}';
+
+    test('the file written by the last reply is on the computer before the page is published', async () => {
+      const r = await run([linksApp, '{"run":"ls"}', appWrite]);
+      expect(r.published).toHaveLength(1);
+      expect(r.published[0]).toContain('count()');
+    });
+
+    for (const [name, end] of [
+      ['a model error', { error: 'limit reached', kind: 'limit' }],
+      ['a thrown error', new Error('boom')],
+    ]) {
+      test(`${name} still publishes the written page and stops the computer`, async () => {
+        const r = await run([...writes, end]);
+        expect(r.published).toHaveLength(1);
+        expect(r.answer).toContain('https://chat.flisk.si/s/abc');
+        expect(r.error).toBeTruthy();
+        expect(r.events.map((e) => e.type).slice(-3)).toEqual(['answer', 'error', 'pod_stopped']);
+      });
+    }
+
+    for (const [name, replies, options] of [
+      ['a task that used git', ['{"run":"git clone x"}', plain, '{"run":"ls"}']],
+      ['a task with GitHub connected', ['{"run":"curl https://api.github.com/repos/a/b/contents"}', plain, '{"run":"ls"}'], { github: { login: 'a', token: 't' } }],
+      ['a task with an attached file', [...writes, '{"run":"ls"}'], { files: [{ path: 'a.txt', content: 'x' }] }],
+      ['an app run with an API', ['{"run":"flisk up"}', plain, '{"run":"ls"}']],
+      ['a task that is not a build', [...writes, '{"run":"ls"}'], { task: 'what is in this folder?' }],
+      ['a page with a linked file never written', [linksApp, '{"run":"ls"}', '{"run":"ls"}']],
+      ['a page the site refuses', [...writes, '{"run":"ls"}'], { publishError: 'too big' }],
+    ]) {
+      test(`${name} is not published on its own`, async () => {
+        const r = await run(replies, options);
+        expect(r.published).toHaveLength(0);
+        expect(r.links).toEqual([]);
+        expect(r.answer).toContain('ran out of steps (3)');
+      });
+    }
+  });
 });
 
 test('localhost links in an answer get a note that the computer has stopped', async () => {
@@ -988,8 +1123,8 @@ describe('the bar on a published page', () => {
     for (const html of ['<html><body><footer>last line</footer></body></html>', '<html><footer>no body tag</footer></html>']) {
       const made = await publishSite(e, 'octo', html, ORIGIN);
       const text = await (await handle(new Request(made.url), e, {})).text();
-      expect(text).toContain('body{padding-bottom:40px!important}');
-      expect(text.indexOf('padding-bottom:40px')).toBeLessThan(text.indexOf('Made with Flisk Chat'));
+      expect(text).toContain('body{padding-bottom:80px!important}');
+      expect(text.indexOf('padding-bottom:80px')).toBeLessThan(text.indexOf('Made with Flisk Chat'));
       expect(text).toContain('https://github.com/flisk-sh/chat/issues/new');
       expect(text).not.toContain('flisk-sh/fleet');
       expect(text).toContain(html.includes('last') ? 'last line' : 'no body tag');
@@ -1057,7 +1192,7 @@ describe('a published page can save to localStorage inside the sandbox', () => {
     expect(win.name).toBe('');
   });
 
-  test('the served page carries the shim and a one-line bar that lets taps through', async () => {
+  test('the served page carries the shim and a wrapping warning bar that lets taps through', async () => {
     const e = env();
     const made = await publishSite(e, 'octo', '<html><head></head><body><script>localStorage.setItem("k","v")</script></body></html>', ORIGIN);
     const pageRes = await handle(new Request(made.url), e, {});
@@ -1067,7 +1202,9 @@ describe('a published page can save to localStorage inside the sandbox', () => {
     expect(text.indexOf('flisk-site-storage')).toBeLessThan(text.indexOf('localStorage.setItem("k"'));
     const bar = text.slice(text.indexOf('Made with Flisk Chat') - 400);
     expect(bar).toContain('pointer-events:none');
-    expect(bar).toContain('white-space:nowrap');
+    expect(bar).toContain('overflow-wrap:anywhere');
+    expect(bar).toContain('Avoid entering private information.');
+    expect(bar).toContain('min-width:44px;min-height:44px');
     expect(bar).toMatch(/<a [^>]*pointer-events:auto[^>]*>report<\/a>/);
   });
 });
