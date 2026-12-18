@@ -1,27 +1,38 @@
 import { keepComposerFocused } from './autofocus.js';
+import { Notice } from './Notice.jsx';
+import { LANG_PAGES, LANG_SHORT, langHref } from './lang-pill.js';
 import {useState, useEffect, useRef, useCallback} from 'react';
 import {focusComposer, focusComposerEnd, AnswerBar, AnswerMenu, AskFirst, ShortcutHints, LongPill, PLACEHOLDER, frame, readSlash, useAnswerKeys, useHeldModifier} from './Modes.jsx';
 import {Tip, ExplainContext} from './Tip.jsx';
 import {ChatRow, useCompact} from './ChatRow.jsx';
 import {AnswerActions} from './AnswerActions.jsx';
+import {PendingCard} from './PendingCard.jsx';
+import {TurnOutputs} from './TurnOutputs.jsx';
 import {KEYS} from './keymap.js';
+import {MAX_TOTAL_BYTES, mb, planAttach, attachNotice} from './attach.js';
 import {useHotkeys} from '@astryxdesign/core/hooks';
 import {Kbd} from '@astryxdesign/core/Kbd';
 import {createStaticSource} from '@astryxdesign/core/Typeahead';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {chatLabel, groupChats, quoteText, withSaved, renameChat, togglePin, duplicateChat, restoreChat} from './chat-store.js';
+import {chatLabel, groupChats, quoteText, withSaved, fitChats, cleanState, renameChat, togglePin, duplicateChat, restoreChat, publishedPageLink} from './chat-store.js';
 import {useToast} from '@astryxdesign/core/Toast';
 import {Brand} from './Brand.jsx';
 import {Oracle} from './Oracle.jsx';
 import {Demo} from './MenuDemos.jsx';
 import {ModelDialog, ComputerDialog, brandOf} from './Pickers.jsx';
 import {SettingsDialog, settingsSection} from './Settings.jsx';
-import {BOOT, runTask, podOk, getPod, runInBrowser, keyFor, modelFor, lsGet, orStartLogin, orFinishLogin, loadChats, saveChats, deleteChat, vaultReady} from './api.js';
+import {runWithLogin, serverMsgs, loginGone, loginMessages, LOGIN_NO} from './ai-login.js';
+import UiAnswer from './UiAnswer.jsx';
+import {loadOpenUI} from './openui-loader.js';
+import {hasUi, stripUi, plainAnswer, capAnswer} from '../../src/openui-text.js';
+import {buttonTurn, buttonSend, previousProgram, mergeAnswer, programAt, replaceBlock, fixable, fixRequest, programFromReply, plainChat, restoreTurns, historyBefore, typedTask} from './openui-chat.js';
+import {BOOT, runTask, podOk, getPod, runInBrowser, keyFor, modelFor, lsGet, orStartLogin, orFinishLogin, loadChats, saveChats, deleteChat, vaultReady, fixUi} from './api.js';
 import {markEngaged} from './engaged.js';
 import {Widget, WorkerCard, BrowserAnswer} from './Cards.jsx';
 import {PagePanel} from './Panel.jsx';
 import {StudioPanel, sendToStudio} from './Studio.jsx';
-import {PluginsDialog} from './Plugins.jsx';
+import {PLUGINS, PluginsDialog} from './Plugins.jsx';
+import {countPlugins} from './plugin-status.js';
 import {PlusHeader, PlusFooter, useUsage} from './PlusMenu.jsx';
 import {FaviconsDialog} from './Favicons.jsx';
 import {parseIconCommand} from './favicons.js';
@@ -31,14 +42,16 @@ import {shopLinkOf, createShop, shopStateOf} from './shop-store.js';
 import {parseHeicCommand, isConvertibleFile} from './heic.js';
 import {SignPdfDialog} from './SignPdf.jsx';
 import {parseSignPdfCommand} from './sign-pdf.js';
+import {isEditor, parsePluginPhrase} from './plugin-phrases.js';
 import {parseStudioCommand} from './studio-commands.js';
 import {parseChatCommand} from './chat-commands.js';
 import {parseHistorySearchCommand, searchChatHistory, matchesChat, formatHistorySummary} from './history-search.js';
-import {parseOcrCommand, isPhotoFile} from '../../src/ocr.js';
+import {parseOcrCommand} from 'flisk-connectors/client/ocr.js';
+import {isPhotoFile} from '../../src/ocr.js';
 import {isReadAloudCommand, resultText, createReader} from './read-aloud.js';
 import {parseVoiceCommand} from './voice-commands.js';
 import {parseConnectorCommand, connectorReply, connectorWorking, runLiveConnector} from './connector-commands.js';
-import {newTurn, applyEv, nextSteps, chatTitle, shownText, liveText, pictures, wantsVoice, linkQuestion, resetText} from './events.js';
+import {newTurn, applyEv, nextSteps, chatTitle, shownText, liveText, pictures, wantsVoice, linkQuestion, resetText, holdEnter} from './events.js';
 import {QuestionMarkCircleIcon} from '@heroicons/react/24/outline';
 import {AppShell, useAppShellMobile} from '@astryxdesign/core/AppShell';
 import {MoreMenu} from '@astryxdesign/core/MoreMenu';
@@ -50,6 +63,7 @@ import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {Card} from '@astryxdesign/core/Card';
 import {Badge} from '@astryxdesign/core/Badge';
+import {Token} from '@astryxdesign/core/Token';
 import {Avatar} from '@astryxdesign/core/Avatar';
 import {Markdown} from '@astryxdesign/core/Markdown';
 import {DropdownMenu} from '@astryxdesign/core/DropdownMenu';
@@ -74,6 +88,7 @@ const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)
 const MODES = {ask: ['chat', 'answer'], build: ['build', 'website'], search: ['search', 'answer'], video: ['create', 'video'], computer: ['computer', 'answer']};
 const TEXTY = /\.(txt|md|json|csv|js|mjs|ts|tsx|jsx|py|html|css|yml|yaml|toml|xml|sh|sql|go|rs|java|c|h|cpp|rb|php|log|env)$/i;
 const ICON = {Globe: GlobeAltIcon, Cloud: CloudIcon, Chart: ChartBarIcon, Film: FilmIcon, Server: ServerStackIcon};
+const {ready: pluginReady} = countPlugins(PLUGINS);
 const WOLF = {id: 'flisk-wolf-chat', name: 'The free AI', provider: 'flisk', providerName: 'Flisk', description: '', free: true, key: '', model: 'flisk-wolf-chat'};
 
 // A shortcut in a menu row: its keycaps, then the small live scene when the row has one.
@@ -87,7 +102,7 @@ const lang = (task) => (/[іїєґ]/i.test(task) ? 'uk' : /[ыэъё]/i.test(tas
 
 function readFile(f) {
   return new Promise((res) => {
-    if (f.size > 5 * 1024 * 1024) {res({error: f.name + ' is bigger than 5 MB'}); return;}
+    if (f.size > MAX_TOTAL_BYTES) {res({error: f.name + ' is bigger than ' + mb(MAX_TOTAL_BYTES)}); return;}
     const r = new FileReader();
     const text = TEXTY.test(f.name) || (f.type || '').startsWith('text/');
     r.onload = () => res({name: f.name, type: f.type, content: text ? String(r.result) : String(r.result).split(',')[1] || '', b64: !text});
@@ -109,9 +124,11 @@ async function savePicture(src) {
   } catch (e) { window.open(src, '_blank', 'noopener'); }
 }
 
+const INTERRUPTED_CHAT = 'chat_interrupted_v1';
+
 const copy = (u) => navigator.clipboard && navigator.clipboard.writeText(u).catch(() => {});
 
-export function Answer({t, onAgain, onPick, onPreview, openUrl, onOpenChat, onQuote, onShopStore, onShopAsk, shopBusy}) {
+export function Answer({t, onAgain, onPick, onPreview, openUrl, onOpenChat, onQuote, onShopStore, onShopAsk, shopBusy, ui = {}}) {
   const owner = !!BOOT.login && !BOOT.anon;
   const text = shownText(t);
   const links = t.link ? [t.link] : [];
@@ -121,8 +138,11 @@ export function Answer({t, onAgain, onPick, onPreview, openUrl, onOpenChat, onQu
       {t.steps.length > 0 && (
         <ChatToolCalls defaultIsExpanded calls={t.steps.map((s) => ({name: s.name, target: s.target, status: s.status, duration: s.duration, node: s.node, errorMessage: s.errorMessage}))} />
       )}
-      {t.outs.length > 0 && <pre style={{margin: 0, padding: 12, borderRadius: 12, background: 'var(--color-background-secondary, #8881)', overflow: 'auto', maxHeight: 220, fontSize: 12}}>{t.outs.map((o) => o.text).join('\n')}</pre>}
-      {text && <AnswerActions text={text} onAgain={onAgain} onQuote={onQuote}><ChatMessageBubble variant="ghost"><Markdown density="compact">{text}</Markdown></ChatMessageBubble></AnswerActions>}
+      <TurnOutputs outputs={t.outs} />
+      {text && <AnswerActions text={text} onAgain={onAgain} onQuote={onQuote}><ChatMessageBubble variant="ghost">{hasUi(text)
+        ? <UiAnswer key={ui.id} text={text} streaming={!!ui.streaming} previous={ui.previous || ''} state={ui.state} tools={ui.tools !== false} onSend={ui.onSend} onState={ui.onState} onErrors={ui.onErrors} />
+        : <Markdown density="compact">{ui.streaming ? stripUi(text) : text}</Markdown>}</ChatMessageBubble></AnswerActions>}
+      {t.pending && <PendingCard pending={t.pending} />}
       {t.historyResults && t.historyResults.length > 0 && onOpenChat && (
         <HStack gap={2} wrap="wrap">
           {t.historyResults.slice(0, 6).map((r) => (
@@ -172,6 +192,10 @@ export function Answer({t, onAgain, onPick, onPreview, openUrl, onOpenChat, onQu
         </HStack>
       </VStack>}
       {t.sources.length > 0 && <HStack gap={2} wrap="wrap">{t.sources.slice(0, 8).map((s, i) => <Button key={s.url} label={'[' + (i + 1) + '] ' + s.title} size="sm" variant="secondary" href={s.url} target="_blank" />)}</HStack>}
+      {t.interrupted && <Card role="status"><VStack gap={2}>
+        <Text>The answer was interrupted.</Text>
+        <Button label="Try again" variant="secondary" size="sm" onClick={() => onAgain()} />
+      </VStack></Card>}
       {t.error && <ErrorCard t={t} onPick={onPick} />}
       {t.needPod && <Card><VStack gap={2}><Text>This task needs a computer, and this browser cannot start one. Connect your own.</Text>
         <HStack gap={2}><Button label="Connect my own" variant="primary" onClick={() => onPick('connect-computer')} /></HStack></VStack></Card>}
@@ -237,36 +261,393 @@ function useNarrow(px) {
   return on;
 }
 
+// The language pill: a globe and the current language, no chevron. A real <details>, so the keyboard and screen readers work
+// without script. Escape, a click outside or focus leaving closes it. A row is a link to the same page in that language (or the
+// language's home page), and keeps the choice in chat_lang. The browser language never redirects.
+function LangPill() {
+  const ref = useRef(null);
+  const cur = document.documentElement.lang || 'en';
+  const short = LANG_SHORT[cur] || cur.toUpperCase();
+  // The rows read the page and its #chat= hash when the pill opens, so they follow the chat that is open now.
+  const [here, setHere] = useState(() => ({path: location.pathname, hash: location.hash}));
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return undefined;
+    const outside = (e) => { if (d.open && !d.contains(e.target)) d.open = false; };
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || !d.open) return;
+      d.open = false;
+      d.querySelector('summary')?.focus();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, []);
+  return (
+    <details ref={ref} className="chat-lang" onToggle={(e) => {
+      if (!e.currentTarget.open) return;
+      setHere({path: location.pathname, hash: location.hash});
+      // The header can wrap so the pill sits at the left edge; a menu pinned to its right edge would then open off screen.
+      const r = e.currentTarget.getBoundingClientRect();
+      e.currentTarget.dataset.edge = r.right < 220 ? 'start' : 'end';
+    }}>
+      <summary aria-label="Language"><Icon icon={GlobeAltIcon} size="sm" /><span>{short}</span></summary>
+      <div className="chat-lang-menu">
+        {LANG_PAGES.map(([code, name, path]) => {
+          const current = code === cur;
+          return (
+            <a key={code} href={langHref(here.path, path, here.hash)} hrefLang={code} lang={code} className="chat-lang-row" aria-current={current ? 'true' : undefined}
+              onClick={() => { try { localStorage.setItem('chat_lang', code); } catch { /* private mode: the link still switches */ } }}>
+              <span>{name}</span>
+              {current && <span className="chat-lang-check" aria-hidden="true">✓</span>}
+            </a>
+          );
+        })}
+      </div>
+    </details>
+  );
+}
+
 function HeaderEnd({explain, onExplain, scheme, onLook, onSettings}) {
   const {isMobile} = useAppShellMobile();
   const guest = BOOT.login && BOOT.anon;
   const signIn = !BOOT.login || BOOT.anon;
-  // Below 340 px Sign in moves into the more menu, so every button stays on screen (#358).
-  const tiny = useNarrow(340);
+  // Up to 420 px the bar holds the menu, the language pill and More, so Sign in and the account badge move into the more menu.
+  // Without that, the Sign in button (about 150 px) and the pill (about 60 to 75 px) push the mode control off a 360 to 420 px bar.
+  const tiny = useNarrow(420);
+  // Astryx cuts a string description to one line with an ellipsis; an element wraps, so a phone can read it all.
+  const wraps = (text) => <span>{text}</span>;
   if (isMobile) {
     return (
       <HStack gap={1} align="center" className="chat-head-end">
         {signIn && !tiny && <Button label="Start free with GitHub" size="sm" variant="primary" href={HERO_SIGNIN} className={guest ? 'next-cta' : undefined} data-next-cta={guest ? '' : undefined} />}
         {BOOT.login && !BOOT.anon && !tiny && <Badge label={userLabel()} />}
+        <LangPill />
         <MoreMenu label="More: explain, look, AI model" size="sm" presentation="adaptive" alignment="end" items={[
-          ...(guest ? [{label: 'You are a guest', description: 'Sign in with GitHub to keep your chats and get more free tasks', isDisabled: true}, {type: 'divider'}] : []),
-          ...(signIn && tiny ? [{label: 'Start free with GitHub', description: 'No card. Keep your chats and get more free tasks', icon: KeyIcon, onClick: () => { location.href = HERO_SIGNIN; }}] : []),
-          {label: explain ? 'Leave explain mode' : 'Explain', description: 'Tap anything to read what it does, without running it', icon: QuestionMarkCircleIcon, onClick: onExplain},
-          {label: 'Look: ' + (LOOKS[scheme] || scheme), description: 'Tap to switch to ' + LOOKS[nextLook(scheme)], icon: SunIcon, onClick: onLook},
-          {label: 'Settings and usage', description: 'Free tasks left today, your account, the AI model and keys', icon: Cog6ToothIcon, onClick: onSettings},
+          ...(guest ? [{label: 'You are a guest', description: wraps('Sign in with GitHub to keep your chats and get more free tasks'), isDisabled: true}, {type: 'divider'}] : []),
+          ...(signIn && tiny ? [{label: 'Start free with GitHub', description: wraps('No card. Keep your chats and get more free tasks'), icon: KeyIcon, onClick: () => { location.href = HERO_SIGNIN; }}] : []),
+          {label: explain ? 'Leave explain mode' : 'Explain', description: wraps('Tap anything to read what it does, without running it'), icon: QuestionMarkCircleIcon, onClick: onExplain},
+          {label: 'Look: ' + (LOOKS[scheme] || scheme), description: wraps('Tap to switch to ' + LOOKS[nextLook(scheme)]), icon: SunIcon, onClick: onLook},
+          {type: 'divider'},
+          {label: 'Settings and usage', description: wraps('Free tasks left today, your account, the AI model and keys'), icon: Cog6ToothIcon, onClick: onSettings},
         ]} />
       </HStack>
     );
   }
   return (
     <HStack gap={1}>
-      {BOOT.login ? <Tip text="Free tasks run on the free AI. The count resets every day."><span><Badge label={userLabel()} /></span></Tip> : <Button label="Start free with GitHub" size="sm" variant="primary" href={HERO_SIGNIN} />}
-      {BOOT.anon && <Tip text="No card. Sign in with GitHub to keep your chats and get more free tasks."><Button label="Start free with GitHub" size="sm" variant="primary" className="next-cta" data-next-cta="" href={HERO_SIGNIN} /></Tip>}
-      <Tip passThrough keys={KEYS.explain} text="Explain mode: tap anything to read what it does, without running it. Needed on phones, which have no hover."><Button label={explain ? 'Leave explain mode' : 'Explain'} variant={explain ? 'primary' : 'ghost'} size="sm" icon={<Icon icon={QuestionMarkCircleIcon} size="sm" />} onClick={onExplain} /></Tip>
+      <Tip passThrough keys={KEYS.explain} text="Explain mode: tap anything to read what it does, without running it. Needed on phones, which have no hover."><Button label={explain ? 'Leave explain mode' : 'Explain'} variant={explain ? 'primary' : 'ghost'} size="sm" isIconOnly={!explain} icon={<Icon icon={QuestionMarkCircleIcon} size="sm" />} onClick={onExplain} /></Tip>
       <Tip title="Look of the page" keys={KEYS.look} text="Look: tap to switch between Earth, light, dark and the same as your phone."><Button label={'Look of the page: ' + scheme} variant="ghost" size="sm" isIconOnly icon={<Icon icon={SunIcon} size="sm" />} onClick={onLook} /></Tip>
       <Tip title="Settings and usage" scene="model" keys={KEYS.settings} text="See how many free tasks you have left today, and choose the AI or add your own keys."><Button label="Settings and usage" variant="ghost" size="sm" isIconOnly icon={<Icon icon={Cog6ToothIcon} size="sm" />} onClick={onSettings} /></Tip>
+      <LangPill />
+      {BOOT.login ? <Tip text="Free tasks run on the free AI. The count resets every day."><span hidden={guest}><Badge label={userLabel()} /></span></Tip> : <Button label="Start free with GitHub" size="sm" variant="primary" href={HERO_SIGNIN} />}
+      {BOOT.anon && <Tip text="No card. Sign in with GitHub to keep your chats and get more free tasks."><Button label="Start free with GitHub" size="sm" variant="primary" className="next-cta" data-next-cta="" href={HERO_SIGNIN} /></Tip>}
     </HStack>
   );
+}
+
+const RUNNER_DEPS = {loadChats, saveChats, vaultReady, runTask, runWithLogin, podOk, getPod, runInBrowser, markEngaged, loadOpenUI, fixUi};
+
+const newId = () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  const rnd = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 6);
+  return 'u' + Date.now().toString(36) + rnd;
+};
+// The bundle is a help, never a gate: a load that fails or hangs leaves the answer as it came.
+const soon = (p, ms = 15000) => new Promise((res) => { const t = setTimeout(res, ms, null); p.then((v) => { clearTimeout(t); res(v); }, () => { clearTimeout(t); res(null); }); });
+
+export function createChatRunner(deps) {
+  const {
+    hist, memo, ctl, longCtl, runSeq, chatIdRef, readerRef, getState,
+    setTurns, setChatId, setLimit, setBusy, setPanel, setNavOpen, setNotice, setChats,
+    setFiles = () => {},
+    setValue = () => {},
+    setRunAt = () => {},
+    loadChats = RUNNER_DEPS.loadChats,
+    saveChats = RUNNER_DEPS.saveChats,
+    vaultReady = RUNNER_DEPS.vaultReady,
+    runTask = RUNNER_DEPS.runTask,
+    runWithLogin = RUNNER_DEPS.runWithLogin,
+    podOk = RUNNER_DEPS.podOk,
+    getPod = RUNNER_DEPS.getPod,
+    runInBrowser = RUNNER_DEPS.runInBrowser,
+    markEngaged = RUNNER_DEPS.markEngaged,
+    loadOpenUI = RUNNER_DEPS.loadOpenUI,
+    fixUi = RUNNER_DEPS.fixUi,
+  } = deps;
+  const openui = () => soon(Promise.resolve().then(loadOpenUI));
+  // When a stream ends, each block is merged onto the program before it, and that is what the turn and history keep.
+  const settle = async (text, previous) => {
+    if (!previous || !hasUi(text)) return text;
+    const mod = await openui();
+    return mod ? mergeAnswer(text, previous, mod.merge) : text;
+  };
+  let saveTimer = null;
+  let fixCtl = null;
+  let pendingTurn = null;
+  const persist = (id, msgs = hist.current) => {
+    msgs = msgs.filter((m) => !m.connectorPending);
+    if (!msgs.length || id !== chatIdRef.current) return false;
+    const all = fitChats(withSaved(loadChats(), {id, at: Date.now(), title: chatTitle(msgs), msgs: msgs.slice(-40), memo: memo.current.text, memoN: memo.current.n}));
+    saveChats(all); setChats(all.slice(0, 30));
+    return true;
+  };
+  // Reserve the position while requests race. Only completed results belong in the saved transcript.
+  const startConnector = (task) => {
+    const id = chatIdRef.current;
+    const slot = {role: 'user', content: task, connector: true, connectorPending: true};
+    hist.current.push(slot);
+    if (pendingTurn?.id === id && pendingTurn.controller === ctl.current) pendingTurn.following.push(slot);
+    return async (result) => {
+      await vaultReady;
+      const at = hist.current.indexOf(slot);
+      if (at < 0 || id !== chatIdRef.current) return;
+      if (!result?.ok || result.pending || !result.text) {
+        hist.current.splice(at, 1);
+        return;
+      }
+      delete slot.connectorPending;
+      hist.current.splice(at + 1, 0, {role: 'assistant', content: result.text, connector: true});
+      persist(id);
+    };
+  };
+  // Saved state changes with every key press, so it is written a moment later. A chat deleted meanwhile stays deleted.
+  const flush = () => {
+    if (!saveTimer) return;
+    clearTimeout(saveTimer); saveTimer = null;
+    if (loadChats().some((c) => c.id === chatIdRef.current)) persist(chatIdRef.current);
+  };
+  // A connector may finish before the model turn that preceded it.
+  const modelPosition = (msgs, pending) => {
+    const at = pending ? msgs.findIndex((m) => pending.following.includes(m)) : -1;
+    return at < 0 ? msgs.length : at;
+  };
+  const saveOnLeave = () => {
+    flush();
+    const id = chatIdRef.current;
+    if (pendingTurn?.id !== id || pendingTurn.controller !== ctl.current || pendingTurn.controller.signal.aborted) return null;
+    const msgs = hist.current.slice();
+    msgs.splice(modelPosition(msgs, pendingTurn), 0, pendingTurn.message);
+    return persist(id, msgs) ? id : null;
+  };
+  const saveState = (uid, i, state) => {
+    const clean = cleanState(state);
+    const x = getState().turns.find((y) => y.uid === uid);
+    const at = hist.current.findIndex((m) => m.uid === uid);
+    const had = (at >= 0 ? hist.current[at].ui : x?.ui) || {};
+    if (JSON.stringify(had[i]) === JSON.stringify(clean)) return;
+    const ui = {...had, [i]: clean};
+    setTurns((all) => all.map((y) => (y.uid === uid ? {...y, ui} : y)));
+    if (at < 0) return;
+    hist.current[at] = {...hist.current[at], ui};
+    clearTimeout(saveTimer); saveTimer = setTimeout(flush, 400);
+  };
+  const newChat = () => { setNavOpen(false);
+    flush();
+    fixCtl?.abort();
+    runSeq.current += 1;
+    const nextId = 'c' + Date.now();
+    chatIdRef.current = nextId;
+    readerRef.current?.stop();
+    ctl.current && ctl.current.abort();
+    ctl.current = null;
+    hist.current = [];
+    memo.current = {text: '', n: 0, busy: false};
+    setTurns([]);
+    setFiles([]); // an unsent file never follows you into another chat (#911)
+    longCtl.current.forEach((c) => c.abort());
+    longCtl.current = [];
+    setChatId(nextId);
+    setLimit(null);
+    setBusy(false);
+    setPanel('');
+    return nextId;
+  };
+  const run = async (task, opts = {}) => {
+    const {busy, mode, turns, picked, sel, startLong, roll, aiBlock} = getState();
+    // A message made with an AI login is not sent again to another AI.
+    if (opts.reuse && !sel.runner && turns[Number.isInteger(opts.at) ? opts.at : turns.length - 1]?.own) { setNotice(LOGIN_NO.retry); return; }
+    const seqAtCall = runSeq.current, chatAtCall = chatIdRef.current;
+    if (busy) return;
+    markEngaged();
+    await vaultReady;
+    if (seqAtCall !== runSeq.current || chatAtCall !== chatIdRef.current) return;
+    const runId = ++runSeq.current;
+    const runChatId = chatIdRef.current;
+    readerRef.current?.stop();
+    const [m, cat] = MODES[opts.mode || mode] || MODES.build;
+    const sendFiles = opts.files || [];
+    // Try again / Send again names the turn it was clicked on (opts.at); without one it means the newest turn.
+    const idx = opts.reuse ? (Number.isInteger(opts.at) ? opts.at : turns.length - 1) : turns.length;
+    const older = opts.reuse && idx < turns.length - 1;
+    const dropTurn = (all) => all.filter((_, i) => i !== idx);
+    // A message refused at the free limit goes back in the box with its files (#689), unless there is a newer draft or file: the two are never mixed.
+    const refused = (body) => {
+      setTurns(dropTurn); setLimit(limitInfo(body, fromUi ? '' : task));
+      const now = getState();
+      if (fromUi || now.value || now.files?.length) return;
+      setValue(task);
+      if (sendFiles.length) setFiles(sendFiles);
+    };
+    let t = newTurn(task);
+    // A button turn stays one when it is sent again: its words are still model text.
+    const prior = opts.reuse ? turns[idx] : null;
+    const ctx = opts.ctx || prior?.ctx || '';
+    const fromUi = !!(opts.fromUi || prior?.fromUi);
+    const uid = newId();
+    // A retry is asked with the chat as it was before that turn: the rejected answer is not the interface to change.
+    const before = opts.reuse ? historyBefore(hist.current, turns, idx) : hist.current;
+    const seen = serverMsgs(before);
+    const previous = previousProgram(sel.runner ? before.filter((m) => !m.connector).slice(-20) : seen.slice(-6));
+    const meta = {uid, previous, live: true, ...(fromUi ? {ctx, fromUi} : {})};
+    const ac = new AbortController();
+    // A stopped or failed answer is half written: it is never sent for correction.
+    const halt = () => setTurns((all) => all.map((x) => (x.uid === uid ? {...x, live: false} : x)));
+    const isStale = () => ac.signal.aborted || runId !== runSeq.current || runChatId !== chatIdRef.current;
+    const finishCtl = () => { if (ctl.current === ac) { setBusy(false); ctl.current = null; } };
+    ac.signal.addEventListener('abort', () => { halt(); finishCtl(); }, { once: true });
+    const put = (nt) => {
+      if (isStale()) return;
+      t = nt;
+      setTurns((all) => { const c = all.slice(); if (!c[idx] || c[idx].task !== task) return all; c[idx] = {...c[idx], task, files: sendFiles.map((f) => f.name), t}; return c; });
+    };
+    // A new message answers an open shop question by itself (typed 'preview', 'yes'): the old buttons go away.
+    setTurns((all) => (opts.reuse ? all.map((x, i) => (i === idx && x.task === task ? {...x, ...meta, ...(sel.runner ? {own: true} : {}), ui: undefined, fixed: false} : x)) : [...all.map((x) => (x.t && x.t.shopAsk ? {...x, t: {...x.t, shopAsk: null}} : x)), {task, files: sendFiles.map((f) => f.name), t, ...meta, ...(sel.runner ? {own: true} : {})}]));
+    setLimit(null); setRunAt(idx); setBusy(true);
+    ctl.current = ac;
+    const pending = pendingTurn = opts.reuse ? null : {
+      id: runChatId, controller: ac, following: [],
+      message: {role: 'user', content: task, interrupted: true, ...(ctx ? {ctx} : {}),
+        ...(sendFiles.length > 0 || before.some((x) => x.hadFiles) ? {hadFiles: true} : {}), ...(sel.runner ? {own: true} : {})},
+    };
+    const payload = {genui: true, ...(fromUi ? {fromUi: true} : {}), mode: opts.fast && m === 'chat' ? 'fast' : m, pod: !!opts.pod, cat, task: opts.send || (ctx ? buttonSend(task, ctx) : task), history: seen.slice(-6), askShop: true, shopState: shopStateOf(hist.current, location.origin), lang: task.length > 3 ? lang(task) : '', memo: memo.current.text, ui: window.__LANG === 'uk' ? 'uk' : '', providers: picked, files: sendFiles, ai: aiBlock(), ...(opts.plugin ? {plugin: opts.plugin} : {})};
+    const rid = opts.long && !opts.reuse && !sel.runner ? crypto.randomUUID() : '';
+    if (rid) startLong(idx, payload, rid);
+    let res;
+    const onEv = (ev) => put(applyEv(t, ev));
+    // A model from an AI login answers in this page (docs/adr/0003): the message must never reach chat's server or another AI.
+    const ask = async () => {
+      if (!sel.runner) return runTask(rid ? {...payload, rid} : payload, onEv, ac.signal);
+      if (sel.gone) { onEv({type: 'error', error: sel.gone, kind: 'other'}); return {status: 200}; }
+      if (sendFiles.length) { onEv({type: 'error', error: sel.name + ' cannot read files here yet. Remove the file, or choose another AI.', kind: 'other'}); return {status: 200}; }
+      const mod = await openui();
+      let how = '';
+      try { how = mod?.loginInstructions({task: payload.task, current: previous}) || ''; } catch (e) { /* the login answers in plain words */ }
+      return runWithLogin(sel, loginMessages(before, payload.task, how), onEv, ac.signal);
+    };
+    try { res = await ask(); }
+    catch (e) { res = {status: e.name === 'AbortError' ? 0 : -1}; if (res.status === -1 && !isStale()) put({...t, error: {message: 'Could not reach Chat. Check your connection and try again.', kind: 'busy'}}); }
+    finishCtl();
+    if (isStale()) return;
+    if (res.status === -1 || t.error) halt();
+    if (res.status === 401) {
+      // Keep the task (and its files) so it runs on its own once the visitor is back from GitHub sign-in, as on /classic.
+      // Plain text we read back into the composer: control characters are dropped first, so only text lands in storage.
+      if (!fromUi) try { sessionStorage.setItem('chat_pending', String(task).replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 8000)); if (sendFiles.length) sessionStorage.setItem('chat_pending_files', JSON.stringify(sendFiles)); } catch (e) { /* storage blocked or files too big */ }
+      setTurns(dropTurn); setNotice('Sign in with GitHub to run tasks.'); return; }
+    if (res.status === 429) { refused(res.body); return; }
+    // No cloud computer connected: run the task on the small Linux in this tab, as /classic does. If the tab cannot start it,
+    // the card to connect a computer is shown instead.
+    // The model asked for a computer mid-answer (needcomputer): start it at once, with no button to press first.
+    if ((res.status === 409 || (res.status === 200 && t.needPod)) && podOk()) {
+      setBusy(true); ctl.current = ac;
+      put({...t, needPod: false, status: 'Starting a computer in this tab'});
+      const podReady = await getPod().then(() => true, () => false);
+      if (isStale()) { finishCtl(); return; }
+      if (podReady) {
+        try { res = await runInBrowser(payload, (ev) => put(applyEv(t, ev)), ac.signal); }
+        catch (e) { res = {status: e.name === 'AbortError' ? 0 : -1}; }
+      }
+      finishCtl();
+      if (isStale()) return;
+      if (res.status === -1 || t.error) halt();
+      if (res.status === -1) { put({...t, error: {message: 'The computer in this tab stopped before the task finished. Try again.', kind: 'busy'}}); return; }
+      if (res.status === 429) { refused(res.body); return; }
+    }
+    if (res.status === 409) { put({...t, needPod: true}); return; }
+    if (res.status && res.status !== 200) { put({...t, error: {message: (res.body && res.body.error) || 'Something went wrong.', kind: 'other'}}); return; }
+    if (sel.runner && t.error) return; // refused or failed: not part of the conversation
+    if (previous && hasUi(shownText(t))) {
+      setBusy(true); ctl.current = ac;
+      const merged = await settle(shownText(t), previous);
+      if (merged !== shownText(t)) put({...t, answer: merged});
+      finishCtl();
+      if (isStale()) return;
+    }
+    const own = sel.runner ? {own: true} : {};
+    // The history is a conversation in order: a retried older turn already has its place in it, so nothing is appended.
+    if (!older) {
+      const reply = shownText(t);
+      const publishedPage = publishedPageLink(t.link);
+      const hasResult = !!(reply || publishedPage);
+      // A retried newest turn replaces its old answer, so a reopened chat does not bring the rejected one back. A retry
+      // that gave nothing keeps what was there.
+      const kept = opts.reuse && before !== hist.current;
+      if (kept && hasResult) hist.current = before.slice();
+      const hadFiles = sendFiles.length > 0 || before.some((x) => x.hadFiles);
+      const at = modelPosition(hist.current, pending);
+      if (!kept || hasResult) hist.current.splice(at, 0, {role: 'user', content: task, ...(ctx ? {ctx} : {}), ...(hadFiles ? {hadFiles} : {}), ...(publishedPage ? {publishedPage} : {}), ...own});
+      if (reply) hist.current.splice(at + 1, 0, {role: 'assistant', content: capAnswer(reply), ...(hasUi(reply) ? {uid} : {}), ...own});
+    }
+    if (pendingTurn === pending) pendingTurn = null;
+    persist(runChatId); roll();
+  };
+  // A button inside an answer. The turn of a login keeps its words with a login.
+  const press = (uid, action) => {
+    const {busy, turns, sel} = getState();
+    const x = turns.find((y) => y.uid === uid), b = buttonTurn(action);
+    if (!x || !b || busy) return Promise.resolve();
+    if (x.own && !sel.runner) { setNotice(LOGIN_NO.retry); return Promise.resolve(); }
+    return run(b.task, b.opts);
+  };
+
+  // One automatic correction, for the latest turn made in this page. Errors [] means the interface recovered by itself.
+  const recovered = new Set(), tried = new Set();
+  const correct = async (uid, i, errors) => {
+    const key = uid + ':' + i;
+    if (!errors?.length) { recovered.add(key); return; }
+    recovered.delete(key);
+    const latest = () => {
+      const {busy, turns} = getState();
+      const x = turns[turns.length - 1];
+      return !busy && x?.uid === uid && x.live ? x : null;
+    };
+    const x = latest(), list = fixable(errors);
+    if (!x || x.fixed || tried.has(uid) || !list.length) return;
+    const {sel, aiBlock} = getState();
+    // A login turn is corrected by the login, any other by the server. Neither sees the other's.
+    if (!!x.own !== !!sel.runner || sel.gone) return;
+    const program = programAt(shownText(x.t), i);
+    if (!program) return;
+    tried.add(uid);
+    setTurns((all) => all.map((y) => (y.uid === uid ? {...y, fixed: true} : y)));
+    const chat = chatIdRef.current;
+    const ac = new AbortController();
+    fixCtl = ac;
+    try {
+      const mod = await openui();
+      if (!mod || ac.signal.aborted) return;
+      let patch = '';
+      if (x.own) {
+        let reply = '', failed = false;
+        const how = mod.loginInstructions({task: x.task, current: program});
+        await runWithLogin(sel, [{role: 'user', content: fixRequest(list) + how}], (ev) => { if (ev.type === 'delta') reply += ev.text; else if (ev.type === 'error') failed = true; }, ac.signal);
+        if (!failed) patch = programFromReply(reply);
+      } else patch = programFromReply((await fixUi({program, errors: list, ai: aiBlock(), lang: lang(x.task)}, ac.signal)) || '');
+      const now = latest();
+      if (!patch || !now || chat !== chatIdRef.current || recovered.has(key) || programAt(shownText(now.t), i) !== program) return;
+      const answer = replaceBlock(shownText(now.t), i, mod.merge(program, patch));
+      setTurns((all) => all.map((y) => (y.uid === uid ? {...y, t: {...y.t, answer}} : y)));
+      const at = hist.current.findIndex((m) => m.uid === uid);
+      if (at >= 0) { hist.current[at] = {...hist.current[at], content: capAnswer(answer)}; persist(chat); }
+    } catch (e) { /* the correction is best-effort */ }
+  };
+  return {persist, startConnector, newChat, run, settle, press, correct, saveState, flush, saveOnLeave};
 }
 
 export default function App({scheme = 'system', setScheme = () => {}}) {
@@ -275,6 +656,8 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
       const v = sessionStorage.getItem('chat_model');
       const m = (BOOT.models || []).find((x) => x.id === v);
       if (m) return m;
+      const gone = v && loginGone(v);
+      if (gone) return gone;
       if (v && v.startsWith('or:')) return {id: v, name: v.slice(3).split('/').pop(), provider: 'openrouter', providerName: 'OpenRouter', free: false, key: 'openrouter', model: v.slice(3)};
     } catch (e) { /* storage blocked */ }
     return (BOOT.models || []).find((m) => m.free) || WOLF;
@@ -311,8 +694,16 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
   useEffect(() => () => readerRef.current?.stop(), []);
   useEffect(() => { document.documentElement.classList.toggle('chatting', turns.length > 0); }, [turns.length]);
   const [busy, setBusy] = useState(false);
+  // The turn being written, which a retry can make an older one.
+  const [runAt, setRunAt] = useState(-1);
   const [value, setValue] = useState('');
-  const [files, setFiles] = useState([]);
+  const [files, updateFiles] = useState([]);
+  const currentFiles = useRef([]);
+  const attachmentQueue = useRef(Promise.resolve());
+  const setFiles = (next) => {
+    currentFiles.current = next;
+    updateFiles(next);
+  };
   const filesRef = useRef(files); filesRef.current = files;
   const [limit, setLimit] = useState(null);
   const [notice, setNotice] = useState('');
@@ -338,10 +729,12 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
   const [asking, setAsking] = useState(null); // {task, files} waiting for the three answers
   const held = useHeldModifier();
   useAnswerKeys(setAnswer, useCallback(() => setPalette((o) => !o), []));
-  const [studio, setStudio] = useState(false), studioFrame = useRef(null); // the Studio plugin beside the chat
+  const [studio, setStudio] = useState(false), studioFrame = useRef(null); // the Studio plugin beside the chat: false, or the Studio view it shows
   const [panel, setPanel] = useState(''); // the published page open in the side panel (#438)
   const [chats, setChats] = useState(loadChats);
   const [chatId, setChatId] = useState(() => 'c' + Date.now());
+  const chatIdRef = useRef(chatId);
+  const runSeq = useRef(0);
   const [filter, setFilter] = useState('');
   const hist = useRef([]);
   const memo = useRef({text: '', n: 0, busy: false});
@@ -368,17 +761,26 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
   useEffect(() => { if (hints.length < 2) return undefined; const t = setInterval(() => setHintAt((n) => n + 1), 4000); return () => clearInterval(t); }, [hints]);
   const ctl = useRef(null);
   const fileIn = useRef(null);
+  const fileDragDepth = useRef(0);
+  const [fileDrag, setFileDrag] = useState(false);
   // Ready to type on open. ChatComposerInput ignores autoFocus on its editor, so focus it through its handle.
   // Not on touch screens, where focus would pop the keyboard up over the page.
   const composerInput = useRef(null);
   useEffect(() => keepComposerFocused(() => composerInput.current, { touch }), []);
+  const pendingSend = useRef(null);
+  const [sendNow, setSendNow] = useState(0);
+  useEffect(() => { if (sendNow && pendingSend.current) { const q = pendingSend.current; pendingSend.current = null; void submit(q); } }, [sendNow]);
   // A link with ?q= opens with the question in the box (see linkQuestion). The address is cleaned up after it is read.
   useEffect(() => {
     try {
-      const { q, rest, found } = linkQuestion(location.search);
+      const { q, rest, found, submit: wantsSend } = linkQuestion(location.search);
       if (!found) return;
       history.replaceState(history.state, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
       if (q.trim()) setValue(q);
+      // submit=1 sends it at once, but only when the server marked the visit trusted (a listed Flisk page or the Flisk browser's Ask row).
+      // It is sent from an effect after the next render, not from here: a #chat=<id> link restores a saved chat in this same mount,
+      // and this closure's submit still has the empty first chat.
+      if (q.trim() && wantsSend && BOOT.autoSubmit) { pendingSend.current = q; setSendNow(1); }
     } catch (e) { /* no URL API: the box stays empty */ }
   }, []);
   const ctx = {on: explain, show: setCaption};
@@ -392,13 +794,14 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
   }, [busy]);
 
   const toast = useToast();
-  const persist = useCallback((id, tr) => {
-    if (!hist.current.length) return;
-    const all = withSaved(loadChats(), {id, at: Date.now(), title: chatTitle(hist.current), msgs: hist.current.slice(-40), memo: memo.current.text, memoN: memo.current.n});
-    saveChats(all); setChats(all.slice(0, 30));
-  }, []);
+  // The phone chat drawer. Declared before the runner below, which takes setNavOpen at render time (TDZ otherwise: blank page).
+  const [navOpen, setNavOpen] = useState(false);
+  const runnerRef = useRef(null);
+  const stateRef = useRef(null);
+  const persist = useCallback((id) => runnerRef.current.persist(id), []);
 
   const aiBlock = () => {
+    if (sel.runner) return {vision: false, ai: 'login', key: '', model: ''}; // no such AI on the server, so it refuses instead of using another
     const prov = sel.free ? 'wolf' : sel.key;
     const m = sel.free ? sel.model : sel.model || modelFor(sel.key);
     const vision = !sel.free && (sel.key !== 'openrouter' || sel.sees !== false);
@@ -407,10 +810,11 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
 
   const roll = async () => {
     const h = hist.current, upto = h.length - 6, m = memo.current;
-    if (m.busy || upto - m.n < 6) return;
+    const msgs = serverMsgs(h.slice(m.n, Math.max(m.n, upto)));
+    if (sel.runner || m.busy || upto - m.n < 6 || !msgs.length) return;
     m.busy = true;
     try {
-      const r = await fetch('/api/memo', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({memo: m.text, msgs: h.slice(m.n, upto).map((x) => ({role: x.role, content: x.content})), ai: aiBlock()})});
+      const r = await fetch('/api/memo', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({memo: m.text, msgs, ai: aiBlock()})});
       const b = await r.json().catch(() => ({}));
       if (r.ok && b.memo) {m.text = b.memo; m.n = upto;}
     } catch (e) { /* the summary is best-effort */ }
@@ -419,66 +823,34 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
 
   // Take your time: the plain request answers first; this second request works longer and fills a pill under the answer.
   const longCtl = useRef([]);
-  const startLong = useCallback((idx, payload) => {
+  const startLong = useCallback((idx, payload, rid) => {
     const ac = new AbortController(); longCtl.current.push(ac);
     let lt = newTurn(payload.task);
-    const putL = (nt, state) => { lt = nt; setTurns((all) => { const c = all.slice(); if (c[idx]) c[idx] = {...c[idx], long: {t: lt, state}}; return c; }); };
+    const putL = (nt, state, limit) => { if (ac.signal.aborted) return; lt = nt; setTurns((all) => { const c = all.slice(); if (c[idx]) c[idx] = {...c[idx], long: {t: lt, state, ...(limit ? {limit} : {})}}; return c; }); };
     putL(lt, 'cook');
-    runTask({...payload, task: frame(payload.task, 'long')}, (ev) => putL(applyEv(lt, ev), 'cook'), ac.signal)
-      .then((res) => { if (!ac.signal.aborted) putL(lt, res.status && res.status !== 200 ? 'error' : 'done'); })
+    runTask({...payload, task: frame(payload.task, 'long'), ...(rid ? {longOf: rid} : {})}, (ev) => putL(applyEv(lt, ev), 'cook'), ac.signal)
+      .then(async (res) => {
+        const answer = await runnerRef.current.settle(shownText(lt), previousProgram(payload.history));
+        if (answer !== shownText(lt)) lt = {...lt, answer};
+        if (!ac.signal.aborted) putL(lt, res.status && res.status !== 200 ? 'error' : 'done', res.status === 429 ? limitInfo(res.body, payload.task) : undefined);
+      })
       .catch(() => { if (!ac.signal.aborted) putL(lt, 'error'); });
   }, []);
   const switchLong = (i) => {
-    setTurns((all) => { const c = all.slice(); const x = c[i]; if (x && x.long && x.long.state === 'done') c[i] = {...x, t: x.long.t, long: {...x.long, switched: true}}; return c; });
+    setTurns((all) => { const c = all.slice(); const x = c[i]; if (x && x.long && x.long.state === 'done') c[i] = {...x, t: x.long.t, ui: undefined, long: {...x.long, switched: true}}; return c; });
     const x = turns[i], reply = x && x.long ? shownText(x.long.t) : '';
-    if (reply && i === turns.length - 1 && hist.current.length && hist.current[hist.current.length - 1].role === 'assistant') hist.current[hist.current.length - 1].content = reply.slice(0, 4000);
-  };
-  const run = useCallback(async (task, opts = {}) => {
-    if (busy) return;
-    markEngaged();
-    await vaultReady;
-    readerRef.current?.stop();
-    const [m, cat] = MODES[opts.mode || mode] || MODES.build;
-    const sendFiles = opts.files || [];
-    const idx = opts.reuse ? -1 : turns.length;
-    let t = newTurn(task);
-    const put = (nt) => { t = nt; setTurns((all) => { const c = all.slice(); const i = opts.reuse ? c.length - 1 : idx; c[i] = {...c[i], task, files: sendFiles.map((f) => f.name), t}; return c; }); };
-    // A new message answers an open shop question by itself (typed 'preview', 'yes'): the old buttons go away.
-    setTurns((all) => (opts.reuse ? all : [...all.map((x) => (x.t && x.t.shopAsk ? {...x, t: {...x.t, shopAsk: null}} : x)), {task, files: sendFiles.map((f) => f.name), t}]));
-    setLimit(null); setBusy(true);
-    const ac = new AbortController(); ctl.current = ac;
-    const payload = {mode: opts.fast && m === 'chat' ? 'fast' : m, pod: !!opts.pod, cat, task: opts.send || task, history: hist.current.slice(-6).map((x) => ({role: x.role, content: x.content})), askShop: true, shopState: shopStateOf(hist.current, location.origin), lang: task.length > 3 ? lang(task) : '', memo: memo.current.text, ui: window.__LANG === 'uk' ? 'uk' : '', providers: picked, files: sendFiles, ai: aiBlock(), ...(opts.plugin ? {plugin: opts.plugin} : {})};
-    if (opts.long && !opts.reuse) startLong(idx, payload);
-    let res;
-    try { res = await runTask(payload, (ev) => put(applyEv(t, ev)), ac.signal); }
-    catch (e) { res = {status: e.name === 'AbortError' ? 0 : -1}; if (res.status === -1) put({...t, error: {message: 'Could not reach Chat. Check your connection and try again.', kind: 'busy'}}); }
-    setBusy(false); ctl.current = null;
-    if (res.status === 401) {
-      // Keep the task (and its files) so it runs on its own once the visitor is back from GitHub sign-in, as on /classic.
-      try { sessionStorage.setItem('chat_pending', String(task).slice(0, 8000)); if (sendFiles.length) sessionStorage.setItem('chat_pending_files', JSON.stringify(sendFiles)); } catch (e) { /* storage blocked or files too big */ }
-      setTurns((all) => all.slice(0, -1)); setNotice('Sign in with GitHub to run tasks.'); return; }
-    if (res.status === 429) { setTurns((all) => all.slice(0, -1)); setLimit(limitInfo(res.body, task)); return; }
-    // No cloud computer connected: run the task on the small Linux in this tab, as /classic does. If the tab cannot start it,
-    // the card to connect a computer is shown instead.
-    // The model asked for a computer mid-answer (needcomputer): start it at once, with no button to press first.
-    if ((res.status === 409 || (res.status === 200 && t.needPod)) && podOk()) {
-      setBusy(true); ctl.current = ac;
-      put({...t, needPod: false, status: 'Starting a computer in this tab'});
-      if (await getPod().then(() => true, () => false)) {
-        try { res = await runInBrowser(payload, (ev) => put(applyEv(t, ev)), ac.signal); }
-        catch (e) { res = {status: e.name === 'AbortError' ? 0 : -1}; }
-      }
-      setBusy(false); ctl.current = null;
-      if (res.status === -1) { put({...t, error: {message: 'The computer in this tab stopped before the task finished. Try again.', kind: 'busy'}}); return; }
-      if (res.status === 429) { setTurns((all) => all.slice(0, -1)); setLimit(limitInfo(res.body, task)); return; }
+    if (reply && i === turns.length - 1 && hist.current.length && hist.current[hist.current.length - 1].role === 'assistant') {
+      const {ui: _old, uid: _uid, ...last} = hist.current[hist.current.length - 1];
+      hist.current[hist.current.length - 1] = {...last, content: capAnswer(reply), ...(hasUi(reply) && x.uid ? {uid: x.uid} : {})};
     }
-    if (res.status === 409) { put({...t, needPod: true}); return; }
-    if (res.status && res.status !== 200) { put({...t, error: {message: (res.body && res.body.error) || 'Something went wrong.', kind: 'other'}}); return; }
-    if (!opts.reuse || !hist.current.length || hist.current[hist.current.length - 2]?.content !== task) hist.current.push({role: 'user', content: task});
-    const reply = shownText(t);
-    if (reply) hist.current.push({role: 'assistant', content: reply.slice(0, 4000)});
-    persist(chatId); roll();
-  }, [busy, mode, turns, picked, sel, chatId, startLong]);
+  };
+  stateRef.current = {busy, mode, turns, value, files, picked, sel, startLong, roll, aiBlock};
+  runnerRef.current ||= createChatRunner({
+    hist, memo, ctl, longCtl, runSeq, chatIdRef, readerRef,
+    getState: () => stateRef.current,
+    setTurns, setChatId, setLimit, setBusy, setRunAt, setPanel, setNavOpen, setNotice, setChats, setFiles, setValue,
+  });
+  const run = useCallback((task, opts = {}) => runnerRef.current.run(task, opts), []);
 
   // The answer to chat's question before a shop is built. The shop is made on the server from the spec chat showed (never from the
   // page's own words), already attached to a public store, or as a preview. The link goes into the chat history so chat does not ask again.
@@ -486,7 +858,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
     setShopMake(null);
     setTurns((all) => all.map((x, i) => (i === turn ? {...x, t: {...x.t, shopAsk: null, answer: '', link: r.url, shopMade: r.source}} : x)));
     hist.current.push({role: 'assistant', content: 'Your shop: ' + r.url});
-    persist(chatId); void roll();
+    persist(chatIdRef.current); void roll();
   };
   const shopAnswer = async (turn, spec, how) => {
     if (how === 'connect') { setShopMake({turn, spec}); return; }
@@ -544,7 +916,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
     return true;
   };
   const toStudio = (text) => {
-    const c = studio && parseStudioCommand(text);
+    const c = isEditor(studio) && parseStudioCommand(text);
     if (!c || c.cmd === 'makeIcons' || c.cmd === 'ocr') return false;
     return sendToStudio(studioFrame.current, c);
   };
@@ -574,9 +946,11 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
       setNotice('Type a topic to search your chat history, e.g. "find what I asked about pdfs".');
       return true;
     }
-    const current = hist.current.length ? [{id: chatId, at: Date.now(), title: chatTitle(hist.current), msgs: hist.current.slice(-40), memo: memo.current.text, memoN: memo.current.n}] : [];
-    const pool = [...current, ...chats.filter((c) => c.id !== chatId)];
-    const results = searchChatHistory(pool, q);
+    const current = chats.find((c) => c.id === chatId);
+    const pool = hist.current.length
+      ? [{...current, id: chatId, at: Date.now(), title: current?.title || chatTitle(hist.current), msgs: hist.current.slice(-40), memo: memo.current.text, memoN: memo.current.n}, ...chats.filter((c) => c.id !== chatId)]
+      : chats;
+    const results = searchChatHistory(pool.map(plainChat), q).map((r) => ({...r, chat: pool.find((c) => c.id === r.id) || r.chat}));
     setFilter(results.length ? q : '');
     setNotice(results.length ? 'Found ' + results.length + (results.length === 1 ? ' matching chat.' : ' matching chats.') : 'No past chats matched "' + q + '".');
     setTurns((all) => [...all, {task: originalText || 'find what I asked about ' + q, files: [], t: {...newTurn(originalText || q), answer: formatHistorySummary(q, results), status: 'Done', historyResults: results}}]);
@@ -586,12 +960,27 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
   // coming-soon one (Slack, Drive, Notion) says it is not connected, instead of letting the model pretend it can.
   const toConnector = (text) => {
     const c = parseConnectorCommand(text);
-    if (!c) return false;
+    if (!c || sel.runner) return false; // with an AI login the words go to the login, not to a connector
     setValue('');
     const cid = 'c' + Date.now() + Math.random().toString(36).slice(2, 6);
-    const show = (answer) => setTurns((all) => all.map((x) => (x.cid === cid ? {...x, t: {...x.t, answer}} : x)));
+    const show = (answer, pending) => setTurns((all) => all.map((x) => (x.cid === cid ? {...x, t: {...x.t, answer, pending: pending || null}} : x)));
     setTurns((all) => [...all, {cid, task: text, files: [], t: {...newTurn(text), answer: c.live ? connectorWorking(c) : connectorReply(c), status: 'Done'}}]);
-    if (c.live) runLiveConnector(c).then((r) => { show(r.text); if (r.needs === 'linear') setNotice('Add your Linear key in Settings, Connectors.'); }).catch(() => {});
+    if (c.live) {
+      const finish = c.id === 'search' || c.id === 'maps' ? runnerRef.current.startConnector(text) : null;
+      runLiveConnector(c).then((r) => {
+        show(r.text, r.pending);
+        if (r.needs === 'linear') setNotice('Add your Linear key in Settings, Connectors.');
+        return finish?.(r);
+      }, () => finish?.(null)).catch(() => {});
+    }
+    return true;
+  };
+  const toPluginPhrase = (text) => {
+    const c = !sel.runner && parsePluginPhrase(text, {studio});
+    if (!c) return false;
+    setValue('');
+    if (c.view) setStudio(c.view);
+    setTurns((all) => [...all, {task: text, files: [], t: {...newTurn(text), answer: c.answer, status: 'Done'}}]);
     return true;
   };
   const toHistorySearch = (text) => {
@@ -609,6 +998,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
   };
   // Plugin voice.read-aloud: "read it to me" (spoken or typed) reads the latest result aloud instead of sending a task.
   const readResult = useCallback(() => {
+    if (stateRef.current?.sel?.runner) { setNotice(LOGIN_NO.voice); return; }
     const words = resultText(turnsRef.current);
     if (!words) { setNotice('No result to read aloud yet.'); return; }
     setNotice('Reading result aloud…');
@@ -622,7 +1012,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
       case 'dictate': void dictate(); return true;
       case 'newChat': newChat(); setNotice('Started a new chat.'); return true;
       case 'plugins': setPlugOpen(true); return true;
-      case 'studio': setStudio(true); return true;
+      case 'studio': setStudio('editor'); return true;
       case 'closeStudio': setStudio(false); return true;
       case 'settings': openSettings('usage'); return true;
       case 'model': setMdlOpen(true); return true;
@@ -641,6 +1031,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
   const dictate = async () => {
     const rdr = getReader();
     if (dict.current) { if (!rdr.isSpeaking()) rdr.unlock(); dict.current.stop(); return; }
+    if (sel.runner) { setNotice(LOGIN_NO.voice); return; }
     if (!BOOT.login) { setNotice('Sign in with GitHub to use your voice.'); return; }
     if (!navigator.mediaDevices || !window.MediaRecorder) { setNotice('This browser cannot record. Try Chrome, Safari, Edge or Firefox.'); return; }
     if (!rdr.isSpeaking()) rdr.unlock();
@@ -667,6 +1058,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
         else if (text && toOcr(text, filesRef.current)) { /* toOcr reads the attached file */ }
         else if (text && toStudio(text)) setNotice('Studio: ' + text);
         else if (text && !filesRef.current.length && toConnector(text)) { /* connectorReply says it is not connected */ }
+        else if (text && !filesRef.current.length && toPluginPhrase(text)) { /* answered by chat */ }
         else if (text && toHistorySearch(text)) { /* runHistorySearch sets notice */ }
         else if (text && toReadAloud(text)) { /* readResult sets notice */ }
         else if (text && toChatPlugin(text, filesRef.current, {fromVoice: true})) {}
@@ -689,6 +1081,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
     if (toOcr(task, files)) return;
     if (toChatPlugin(task, files)) return;
     if (!files.length && toConnector(task)) return;
+    if (!files.length && toPluginPhrase(task)) return;
     if (!files.length && toHistorySearch(task)) { setValue(''); return; }
     if (!files.length && toReadAloud(task)) { setValue(''); return; }
     if (!files.length) {
@@ -703,7 +1096,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
     if (!words && !files.length) { setValue(''); return; }
     const fs = files; setValue(''); setFiles([]);
     if (picked1 === 'ask') { setAsking({task: words, files: fs}); return; }
-    run(words, {files: fs, send: picked1 === 'long' ? undefined : frame(words, picked1), long: picked1 === 'long', fast: picked1 === 'fast'}).catch(() => {});
+    run(words, {files: fs, send: picked1 === 'long' ? undefined : frame(words, picked1), fast: picked1 === 'fast', long: picked1 === 'long'}).catch(() => {});
   };
   const startAsked = (answers) => { const a = asking; setAsking(null); if (a) run(a.task, {files: a.files, send: frame(a.task, 'ask', answers)}).catch(() => {}); };
   const skipAsked = () => startAsked([]);
@@ -712,14 +1105,13 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
     if (what === 'setup-key' || what === 'choose-model' || what === 'change-provider' || what === 'change-model') setMdlOpen(true);
     else if (what === 'connect-computer') setPcOpen(true);
     else if (what === 'wolf') { setSel((BOOT.models || []).find((m) => m.free) || WOLF); }
-    else if (what === 'openrouter') orStartLogin(turns.length ? turns[turns.length - 1].task : '').catch(() => {});
+    else if (what === 'openrouter') orStartLogin(typedTask(turns[turns.length - 1])).catch(() => {});
     else if (what === 'discord') window.open('https://discord.gg/flisk', '_blank', 'noopener,noreferrer');
     else if (what === 'retry' && turns.length) run(turns[turns.length - 1].task, {reuse: true}).catch(() => {});
   };
   pick.free = sel.free;
 
-  const [navOpen, setNavOpen] = useState(false); // the phone chat drawer
-  const newChat = () => { setNavOpen(false); readerRef.current?.stop(); ctl.current && ctl.current.abort(); hist.current = []; memo.current = {text: '', n: 0, busy: false}; setTurns([]); longCtl.current.forEach((c) => c.abort()); longCtl.current = []; setChatId('c' + Date.now()); setLimit(null); setBusy(false); setPanel(''); };
+  const newChat = () => { setAsking(null); return runnerRef.current.newChat(); };
   // Delete one past chat from this browser (#355). Deleting the open chat starts a new one.
   // No confirm box: the chat goes at once and a toast offers Undo for a few seconds.
   const dropChat = (c) => {
@@ -737,20 +1129,32 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
   const chatUrl = (c) => location.origin + location.pathname + '#chat=' + encodeURIComponent(c.id);
   const linkOne = (c) => { void copy(chatUrl(c)); toast({body: 'Link copied. It opens this chat in this browser.'}); };
   const tabOne = (c) => { window.open(chatUrl(c), '_blank', 'noopener'); };
-  const openChat = (c) => { newChat(); hist.current = c.msgs.slice(); memo.current = {text: c.memo || '', n: c.memoN || 0, busy: false}; setChatId(c.id);
-    const out = []; for (let i = 0; i < c.msgs.length; i++) if (c.msgs[i].role === 'user') out.push({old: true, task: c.msgs[i].content, files: [], t: {...newTurn(c.msgs[i].content), answer: (c.msgs[i + 1] && c.msgs[i + 1].role === 'assistant') ? c.msgs[i + 1].content : '', status: 'Done'}});
-    setTurns(out); };
-  // A link made by "Copy link" or "Open in new tab" on a chat row: #chat=<id> opens that chat if it is in this browser.
+  const openChat = (c) => { newChat(); const back = restoreTurns(c.msgs, newTurn, newId); hist.current = back.msgs; memo.current = {text: c.memo || '', n: c.memoN || 0, busy: false}; chatIdRef.current = c.id; setChatId(c.id);
+    setTurns(back.turns); };
   useEffect(() => {
+    const out = () => {
+      const id = runnerRef.current.saveOnLeave();
+      if (id) try { sessionStorage.setItem(INTERRUPTED_CHAT, id); } catch { /* storage blocked */ }
+    };
+    addEventListener('pagehide', out);
+    return () => removeEventListener('pagehide', out);
+  }, []);
+  useEffect(() => {
+    let interrupted = null;
+    try {
+      interrupted = sessionStorage.getItem(INTERRUPTED_CHAT);
+      sessionStorage.removeItem(INTERRUPTED_CHAT);
+    } catch { /* storage blocked */ }
     const m = /^#chat=(.+)$/.exec(location.hash);
-    if (!m) return;
-    const c = loadChats().find((x) => x.id === decodeURIComponent(m[1]));
+    const id = m ? decodeURIComponent(m[1]) : interrupted;
+    if (!id) return;
+    const c = loadChats().find((x) => x.id === id);
     if (c) openChat(c);
   }, []);
 
   // Back from OpenRouter login: the key is saved, so run the task the visitor had typed.
   useEffect(() => {
-    orFinishLogin().then((r) => { if (!r) return; if (r.error) setNotice('OpenRouter login failed: ' + r.error); else { setNotice('OpenRouter connected. Your key is saved in this browser.'); if (r.task) setValue(r.task); } }, () => {});
+    orFinishLogin().then((r) => { if (!r) return; if (r.error) setNotice('OpenRouter login failed: ' + r.error); else { setNotice(r.saved ? 'OpenRouter connected. Your key is saved in this browser.' : 'OpenRouter connected for this tab only (browser storage is blocked). It works until you reload.'); if (r.task) setValue(r.task); } }, () => {});
     let p = '', pf = [];
     try {
       p = sessionStorage.getItem('chat_pending') || '';
@@ -761,25 +1165,37 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
     if (p && BOOT.login) run(p, {files: Array.isArray(pf) ? pf.slice(0, 3) : []}).catch(() => {});
     else if (p) setValue(p);
   }, []);
+  useEffect(() => { if (talk && sel.runner) { setTalk(false); setNotice(LOGIN_NO.voice); } }, [talk, sel]);
   useEffect(() => { try { sessionStorage.setItem('chat_model', sel.id); } catch (e) { /* storage blocked */ } }, [sel]);
 
-  const attach = async (list) => {
-    const room = 3 - files.length; const got = [];
-    if (list.length > room) setNotice('You can attach up to 3 files.'); // what fits is attached, the rest is said, not dropped silently (#365)
-    let used = files.reduce((n, x) => n + (x.size || 0), 0);
-    for (const f of Array.from(list).slice(0, room)) {
-      if (used + f.size > 5 * 1024 * 1024) { setNotice('Attached files can be 5 MB in all'); continue; }
-      const r = await readFile(f); if (r.error) setNotice(r.error); else { got.push({...r, size: f.size}); used += f.size; }
-    }
-    if (got.length) setFiles((x) => [...x, ...got]);
+  const attach = (list) => {
+    const picked = Array.from(list);
+    const at = chatIdRef.current;
+    attachmentQueue.current = attachmentQueue.current.then(async () => {
+      if (at !== chatIdRef.current) return;
+      // What fits is attached; each file turned away or left out is named with the reason, not dropped silently (#365).
+      const {take, left, rejected} = planAttach(currentFiles.current, picked);
+      const got = []; const unread = [];
+      for (const f of take) {
+        const r = await readFile(f); if (r.error) unread.push(r.error); else got.push({...r, size: f.size});
+      }
+      if (at !== chatIdRef.current) return; // the chat was switched while the files were being read
+      const note = attachNotice({kept: got.map((x) => x.name), left, rejected: [...rejected, ...unread]});
+      if (note) setNotice(note);
+      if (got.length) setFiles([...currentFiles.current, ...got]);
+    }).catch(() => {
+      if (at === chatIdRef.current) setNotice('Could not read the selected files.');
+    });
   };
   // A guest (most visitors) sees what they get and three things to ask for, not six category names (the 74% bounce of 2026-11-22).
   const guestHome = !!BOOT.login && !!BOOT.anon;
   const starters = guestHome ? GUEST_STARTERS : (BOOT.cats || []).slice(0, 6);
   const used = connected.length ? connected.join(', ') : '';
   const pcLabel = picked.length ? picked.map((p) => (BOOT.providerNames || {})[p] || p).join(' + ') : 'Fleet auto';
-  const shown = chats.filter((c) => !filter || matchesChat(c, filter));
+  const shown = chats.filter((saved) => { const c = filter ? plainChat(saved) : saved; return !filter || matchesChat(c, filter); });
+  const nameQuery = filter.trim().toLowerCase();
   const compact = useCompact();
+  const phone = useNarrow(760);
   const groups = groupChats(shown);
   const flat = groups.flatMap((g) => g.chats);
 
@@ -794,7 +1210,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
     const at = flat.findIndex((c) => c.id === chatId);
     openChat(flat[Math.max(0, Math.min(flat.length - 1, (at < 0 ? (d > 0 ? -1 : flat.length) : at) + d))]);
   };
-  const lastText = () => { const x = turns[turns.length - 1]; return x && x.t ? shownText(x.t) : ''; };
+  const lastText = () => { const x = turns[turns.length - 1]; return x && x.t ? plainAnswer(shownText(x.t)) : ''; };
   // One place for every shortcut (keymap.js). ⌘ or Ctrl chords also work while typing in the box; plain Alt+arrows and
   // the delete chord do not, so they never eat text editing.
   useHotkeys([
@@ -817,6 +1233,18 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
     {keys: KEYS.stop, allowInInputs: true, isDisabled: !busy, onPress: () => ctl.current && ctl.current.abort()},
   ]);
 
+  useEffect(() => {
+    if (!notice || busy) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        readerRef.current?.stop();
+        setNotice('');
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [notice, busy]);
+
   const side = (
         <SideNav collapsible
           header={<HStack gap={2} align="center"><Brand name="wolf" size={28} /><Text type="emphasized">Flisk Chat</Text></HStack>}
@@ -826,15 +1254,15 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
           footer={
             <HStack gap={2} align="center" justify="space-between" style={{width: '100%'}}>
               <HStack gap={2} align="center">
-                <Avatar name={userLabel()} size="sm" />
+                <Avatar name={userLabel()} size="sm" tooltip={false} aria-hidden="true" />
                 <Text type="supporting">{userLabel()}</Text>
               </HStack>
-              {(!BOOT.login || BOOT.anon) && <Button label="Sign in with GitHub" variant="ghost" size="sm" href="/auth/start" />}
+              {(!BOOT.login || BOOT.anon) && phone && <Button label="Sign in with GitHub" variant="ghost" size="sm" href="/auth/start" />}
             </HStack>
           }>
           {groups.map((g) => (
             <SideNavSection key={g.id} title={g.title}>
-              {g.chats.map((c) => <ChatRow key={c.id} chat={c} selected={c.id === chatId} onOpen={openChat} onRename={renameOne} onPin={pinOne} onDuplicate={dupOne} onDelete={dropChat} onCopyLink={linkOne} onNewTab={tabOne} />)}
+              {g.chats.map((c) => <ChatRow key={c.id} chat={c} selected={c.id === chatId} nameMatch={!!nameQuery && String(c.name || '').toLowerCase().includes(nameQuery)} onOpen={openChat} onRename={renameOne} onPin={pinOne} onDuplicate={dupOne} onDelete={dropChat} onCopyLink={linkOne} onNewTab={tabOne} />)}
             </SideNavSection>
           ))}
           <SideNavSection title={shown.length ? undefined : 'Your chats'}>
@@ -848,13 +1276,42 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
 
   return (
     <ExplainContext.Provider value={ctx}>
-    <div className="vv-root">
+    <div className="vv-root"
+      onDragEnter={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        fileDragDepth.current += 1;
+        setFileDrag(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }}
+      onDragLeave={() => {
+        if (fileDragDepth.current === 0) return;
+        fileDragDepth.current -= 1;
+        if (fileDragDepth.current === 0) setFileDrag(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        fileDragDepth.current = 0;
+        setFileDrag(false);
+        void attach(e.dataTransfer.files);
+      }}
+      onPasteCapture={(e) => {
+        if (!e.target.closest('.one-row') || !e.clipboardData.files.length) return;
+        e.preventDefault();
+        void attach(e.clipboardData.files);
+      }}>
+    {fileDrag && <div className="file-drop-preview" aria-hidden="true">Drop files to attach</div>}
     {explain && <div className="caption" role="status">{caption || 'Explain mode: tap any dashed control to read what it does. Nothing will run.'}</div>}
-    {notice && <div className="caption" role="status" onClick={() => { readerRef.current?.stop(); setNotice(''); }}>{notice} (tap to close)</div>}
+    {notice && <Notice key={notice} onClose={() => { readerRef.current?.stop(); setNotice(''); }}>{notice}</Notice>}
     {voiceNote && <div className="caption voice-note" role="status">Tap anywhere to start talking</div>}
-    <div className="sr-only" aria-live="polite" aria-atomic="true" data-testid="turn-status">{liveText(turns, busy)}</div>
-    {turns.length > 0 && <h1 className="sr-only">{'Flisk Chat: ' + String(turns[0].task || 'files').slice(0, 80)}</h1>  /* the greeting h1 is gone once a chat has turns (#357) */}
-    <input ref={fileIn} type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ''; }} />
+    <div className="sr-only" aria-live="polite" aria-atomic="true" data-testid="turn-status">{asking ? 'A few quick questions: ' + asking.task : liveText(turns, busy)}</div>
+    {(turns.length > 0 || asking) && <h1 className="sr-only">{'Flisk Chat: ' + String((turns[0] || asking).task || 'files').slice(0, 80)}</h1>  /* the greeting h1 is gone once a chat has turns (#357) */}
+    <input ref={fileIn} type="file" multiple hidden onChange={(e) => { void attach(e.target.files); e.target.value = ''; }} />
     {/* A custom top bar gets no automatic menu button, so it is placed here: without it phones cannot reach New chat or the chat list. */}
     <AppShell height="fill" mobileNav={{hasToggle: false, isOpen: navOpen, onOpenChange: setNavOpen, content: drawer}}
       topNav={BOOT.embed ? undefined : 
@@ -865,7 +1322,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
       }
       sideNav={BOOT.embed ? undefined : side}>
       <div className="chat-split">
-      <div className={'earth-content' + (turns.length || limit ? '' : ' empty')} style={{display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, flex: 1, minWidth: 0}}>
+      <div className={'earth-content' + (turns.length || asking || limit ? '' : ' empty')} style={{display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, flex: 1, minWidth: 0}}>
       <ChatLayout style={{flex: 1, minHeight: 0}} density="spacious"
         composer={<>
           <ChatComposer className="one-row" drawer={asking ? <ChatComposerDrawer label="Questions"><AskFirst task={asking.task} onDone={startAsked} onSkip={skipAsked} /></ChatComposerDrawer>
@@ -883,6 +1340,7 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
             placeholder={PLACEHOLDER[answer] || 'Ask or build…'} {...(BOOT.embed && hints.length ? {placeholder: hints[hintAt % hints.length]} : {})}
             input={<ChatComposerInput handleRef={composerInput} triggers={SLASH} enterKeyHint={touch ? 'enter' : 'send'} onKeyDown={(e) => {
               if (touch && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); document.execCommand('insertLineBreak'); }
+              else if (holdEnter(e, {busy, value})) { e.preventDefault(); setNotice('Wait for the answer or press Stop first. Your message is still in the box.'); }
             }} />}
             headerActions={
               <HStack gap={1} wrap="wrap" align="center">
@@ -892,34 +1350,34 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
                   {kind: 'attach', label: 'Attach files', text: 'Drop up to 3 files, 5 MB in all.'},
                   {kind: 'computers', label: 'Choose computers', text: 'Pick which of your computers may run it.'},
                   {kind: 'model', label: 'Choose AI model', text: 'Use the free AI, or use your own key.'}]}><span><DropdownMenu
-                  button={{label: 'More', variant: 'ghost', size: 'sm', isIconOnly: true, icon: <Icon icon={PlusIcon} size="sm" />}}
+                  button={{label: 'More: model, computers, voice, attach', variant: 'ghost', size: 'sm', isIconOnly: true, icon: <Icon icon={PlusIcon} size="sm" />}}
                   isMenuOpen={plusOpen} onOpenChange={setPlusOpen} menuWidth={380} menuMaxHeight={640} presentation="adaptive"
                   header={<PlusHeader usage={plusUsage} named={!!BOOT.login && !BOOT.anon} onAsk={(t) => { setPlusOpen(false); setValue(t); focusComposerEnd(); }} onPick={(t) => { setPlusOpen(false); if (t.id === 'talk') setTalk(true); else if (t.id === 'computer') setPcOpen(true); else { setValue(t.ask); setTimeout(focusComposer, 0); } }} />}
                   footer={<PlusFooter free={brandOf(sel.provider) === 'wolf'} onDictate={() => { setPlusOpen(false); dictate().catch(() => {}); }} onComputers={() => { setPlusOpen(false); setPcOpen(true); }} onModel={() => { setPlusOpen(false); setMdlOpen(true); }} />}
                   items={[
-                    {label: 'Attach files', description: 'Up to 3 files, 5 MB in all', icon: PaperClipIcon, endContent: kd(KEYS.attach, <Demo kind="attach" />), onClick: () => fileIn.current && fileIn.current.click()},
-                    {label: 'Plugins', description: 'Edit photos and PDFs, and more: 54 plugins, 36 ready', icon: PhotoIcon, endContent: kd(KEYS.plugins), onClick: () => { setPlugTab('all'); setPlugOpen(true); }},
-                    {label: 'Connectors', description: 'GitHub, Linear, web search, maps and more', icon: LinkIcon, onClick: () => { setPlugTab('connect'); setPlugOpen(true); }},
+                    {label: 'Attach files', description: <span>Up to 3 files, 5 MB in all</span>, icon: PaperClipIcon, endContent: kd(KEYS.attach, <Demo kind="attach" />), onClick: () => fileIn.current && fileIn.current.click()},
+                    {label: 'Plugins', description: <span>{`Edit photos and PDFs, and more: ${PLUGINS.length} plugins, ${pluginReady} ready`}</span>, icon: PhotoIcon, endContent: kd(KEYS.plugins), onClick: () => { setPlugTab('all'); setPlugOpen(true); }},
+                    {label: 'Connectors', description: <span>GitHub, Linear, web search, maps and more</span>, icon: LinkIcon, onClick: () => { setPlugTab('connect'); setPlugOpen(true); }},
                   ]} /></span></Tip>
-                {files.map((f, i) => <Tip key={f.name + i} title="Attached file" scene="attach" text={'Sent with your message: ' + f.name + '.'} more="Tap it to take it off again."><span><Badge label={f.name} onClick={() => setFiles(files.filter((_, j) => j !== i))} /></span></Tip>)}
+                {files.map((f, i) => <Tip key={f.name + i} title="Attached file" scene="attach" text={'Sent with your message: ' + f.name + '.'}><span><Token label={f.name} onRemove={() => { setFiles(currentFiles.current.filter((_, j) => j !== i)); setTimeout(focusComposer, 0); }} /></span></Tip>)}
                 {dictating && <Tip title="Listening" scene="dictate" text="Stops listening and writes what you said into the box."><span><Button label="Stop and write what I said" variant="primary" size="sm" icon={<Icon icon={MicrophoneIcon} size="sm" />} onClick={dictate} /></span></Tip>}
               </HStack>
             }
             footerActions={
               <HStack gap={1} align="center" wrap="wrap">
                 <AnswerBar value={answer} onChange={setAnswer} />
-                {brandOf(sel.provider) !== 'wolf' && <Tip brand={brandOf(sel.provider)} keys={KEYS.model} title="Which AI answers" scene="model" text="Which AI answers. The free AI costs nothing; your own key is sent per request and never stored." more="Tap to switch, paste your key, or pick a model. Claude and OpenAI use your own key, so you pay them directly."><span><Button label={sel.name} variant="ghost" size="sm" icon={<Brand name={brandOf(sel.provider)} />} onClick={() => setMdlOpen(true)} /></span></Tip>}
+                {brandOf(sel.provider) !== 'wolf' && <Tip brand={brandOf(sel.provider)} keys={KEYS.model} title="Which AI answers" scene="model" text={sel.runner ? 'Which AI answers: your own ' + sel.providerName + ' account.' : 'Which AI answers. The free AI costs nothing; your own key is sent per request and never stored.'} more="Tap to switch, paste your key, or pick a model. Claude and OpenAI use your own key, so you pay them directly."><span><Button label={sel.name} variant="ghost" size="sm" icon={<Brand name={brandOf(sel.provider)} />} onClick={() => setMdlOpen(true)} /></span></Tip>}
                 {picked.length > 0 && <Tip brand="fleet" title="Where your app runs" scene="computers" text="Where your app runs. Fleet picks the cheapest of your connected computers." more="Tap to connect Daytona, Upstash, E2B or Isorun with a key."><span><Button label={pcLabel} variant="ghost" size="sm" icon={<Brand name={picked[0] || 'fleet'} />} onClick={() => setPcOpen(true)} /></span></Tip>}
               </HStack>
             }
           />
         </>}>
         <ChatMessageList>
-          {!turns.length && (
-            <ChatMessage sender="assistant" avatar={<Brand name="wolf" size={32} />}>
-              <ChatMessageBubble variant="ghost"><VStack gap={1}>
+          {!turns.length && !asking && (
+            <ChatMessage sender="assistant" className="start" avatar={<Brand name="wolf" size={40} />}>
+              <ChatMessageBubble variant="ghost"><VStack gap={2}>
                 <Heading level={1} className="greet">{BOOT.embed ? 'Ask about what you see here' : !BOOT.login ? 'Make real websites and apps from a sentence' : guestHome ? 'Describe a website or app. Get a live link.' : 'What shall we make today?'}</Heading>
-                <Markdown density="compact">{BOOT.embed ? (hints.length ? 'Pick a question or type your own.' : 'Type a question.') : BOOT.login ? (guestHome ? 'Free, no sign-up. Pick an example or type your own.' : 'Ask a question, or describe a website or app.') : 'Flisk Chat makes them on a computer that is yours. You can look around first.'}</Markdown>
+                <Text color="secondary" className="sub">{BOOT.embed ? (hints.length ? 'Pick a question or type your own.' : 'Type a question.') : BOOT.login ? (guestHome ? 'Free, no sign-up. Pick an example or type your own.' : 'Ask a question, or describe a website or app.') : 'Flisk Chat makes them on a computer that is yours. You can look around first.'}</Text>
               </VStack></ChatMessageBubble>
               {!BOOT.login && <ChatMessageBubble variant="ghost"><VStack gap={1}><Button label="Start free with GitHub" variant="primary" className="next-cta" data-next-cta="" href={HERO_SIGNIN} /><Text type="supporting">No card. Free to start.</Text></VStack></ChatMessageBubble>}
               {/* An embed shows what the host page suggests, never the general starters (Website, Small app, Video...). */}
@@ -932,38 +1390,43 @@ export default function App({scheme = 'system', setScheme = () => {}}) {
           )}
           {turns.map((x, i) => (
             <div key={i}>
-              <ChatMessage sender="user"><AnswerActions raw text={x.task} quoteLabel="Edit and resend" QuoteIcon={PencilSquareIcon} againLabel="Send again" onQuote={(txt) => { setValue(txt); setTimeout(focusComposer, 0); }} onAgain={(pod) => run(x.task, {pod: !!pod, reuse: true}).catch(() => {})}><ChatMessageBubble>{x.task}{x.files && x.files.length ? '\n📎 ' + x.files.join(', ') : ''}</ChatMessageBubble></AnswerActions></ChatMessage>
+              <ChatMessage sender="user"><AnswerActions raw text={x.task} quoteLabel="Edit and resend" QuoteIcon={PencilSquareIcon} againLabel="Send again" onQuote={(txt) => { setValue(txt); setTimeout(focusComposer, 0); }} onAgain={(pod) => run(x.task, {pod: !!pod, reuse: true, at: i}).catch(() => {})}><ChatMessageBubble>{x.task}{x.files && x.files.length ? '\n📎 ' + x.files.join(', ') : ''}</ChatMessageBubble></AnswerActions></ChatMessage>
               <ChatMessage sender="assistant" avatar={<Brand name="wolf" size={32} />}>
-                {busy && i === turns.length - 1 && <Text type="supporting" color="secondary">{x.t.status}…</Text>}
-                <Answer t={x.t} openUrl={panel} onPreview={setPanel} onOpenChat={openChat} onShopStore={setShopStore} onShopAsk={(how) => { if (x.t.shopAsk) shopAnswer(i, x.t.shopAsk, how).catch(() => {}); }} shopBusy={shopBusy} onQuote={(txt) => { setValue((v) => quoteText(txt) + v); setTimeout(focusComposer, 0); }} onAgain={(pod) => run(x.task, {pod: !!pod, reuse: true}).catch(() => {})} onPick={pick} />
+                {busy && i === runAt && <Text type="supporting" color="secondary">{x.t.status}…</Text>}
+                <Answer t={x.t} openUrl={panel} onPreview={setPanel} onOpenChat={openChat} onShopStore={setShopStore} onShopAsk={(how) => { if (x.t.shopAsk) shopAnswer(i, x.t.shopAsk, how).catch(() => {}); }} shopBusy={shopBusy} onQuote={(txt) => { setValue((v) => quoteText(txt) + v); setTimeout(focusComposer, 0); }} onAgain={(pod) => run(x.task, {pod: !!pod, reuse: true, at: i}).catch(() => {})} onPick={pick}
+                  ui={{id: x.uid || chatId + ':' + i, streaming: busy && i === runAt, previous: x.previous, state: x.ui, tools: !x.own,
+                    onSend: (a) => { runnerRef.current.press(x.uid, a).catch(() => {}); },
+                    onState: (n, state) => runnerRef.current.saveState(x.uid, n, state),
+                    onErrors: (n, errors) => { void runnerRef.current.correct(x.uid, n, errors); }}} />
                 {x.long && <LongPill long={x.long} onSwitch={() => switchLong(i)} isLast={i === turns.length - 1} />}
               </ChatMessage>
             </div>
           ))}
+          {asking && <ChatMessage sender="user"><ChatMessageBubble>{asking.task}{asking.files.length > 0 ? '\n📎 ' + asking.files.map((f) => f.name).join(', ') : ''}</ChatMessageBubble></ChatMessage>}
           {limit && <ChatMessage sender="assistant" avatar={<Brand name="wolf" size={32} />}><LimitCard info={limit} task={limit.task} onPick={pick} /></ChatMessage>}
         </ChatMessageList>
       </ChatLayout>
       </div>
-      {studio && <StudioPanel scheme={scheme} frameRef={studioFrame} onClose={() => setStudio(false)} onReply={onStudioReply} />}
+      {studio && <StudioPanel scheme={scheme} view={studio} frameRef={studioFrame} onClose={() => setStudio(false)} onReply={onStudioReply} />}
       {panel && <PagePanel url={panel} onClose={() => setPanel('')} onCopy={copy} />}
       </div>
     </AppShell>
     </div>
       <SettingsDialog open={setOpen} onClose={closeSettings} section={setSec} onSection={setSetSec} scheme={scheme} setScheme={setScheme} explain={explain} onExplain={() => { setExplain((e) => !e); setCaption(''); }} onModel={() => setMdlOpen(true)} />
-      <PluginsDialog open={plugOpen} startTab={plugTab} onClose={() => setPlugOpen(false)} onStudio={() => setStudio(true)} onAltText={(p) => { if (files.some(isPhoto)) toChatPlugin(p.voice[0], files); else { setValue(p.voice[0]); setNotice('Attach a photo first (+ -> Attach files), then send.'); fileIn.current && fileIn.current.click(); } }} onHistorySearch={() => { if (value.trim()) { const q = value.trim(); setValue(''); runHistorySearch(q); } else runHistorySearch(''); }} onReadAloud={readResult} onVoiceCommands={() => setTalk(true)} onSignPdf={() => openSignPdf(files)} onIcons={() => openIcons(files)} onHeic={() => openHeic(files)} onOcr={(p) => { if (!toOcr(p.voice[0], files)) { setValue(p.voice[0]); setNotice('Attach a photo or PDF first (+ -> Attach files), then send.'); fileIn.current && fileIn.current.click(); } }} />
+      <PluginsDialog open={plugOpen} startTab={plugTab} onClose={() => setPlugOpen(false)} onStudio={setStudio} onSay={(t) => { setValue(t); focusComposerEnd(); }} onAltText={(p) => { if (files.some(isPhoto)) toChatPlugin(p.voice[0], files); else { setValue(p.voice[0]); setNotice('Attach a photo first (+ -> Attach files), then send.'); fileIn.current && fileIn.current.click(); } }} onHistorySearch={() => { if (value.trim()) { const q = value.trim(); setValue(''); runHistorySearch(q); } else runHistorySearch(''); }} onReadAloud={readResult} onVoiceCommands={() => setTalk(true)} onSignPdf={() => openSignPdf(files)} onIcons={() => openIcons(files)} onHeic={() => openHeic(files)} onOcr={(p) => { if (!toOcr(p.voice[0], files)) { setValue(p.voice[0]); setNotice('Attach a photo or PDF first (+ -> Attach files), then send.'); fileIn.current && fileIn.current.click(); } }} />
       <SignPdfDialog open={signPdfOpen} onClose={() => { setSignPdfOpen(false); setSignPdfFile(null); }} initialFile={signPdfFile} />
       <ShopStoreDialog key={shopMake ? 'ask' + shopMake.turn : 'ask-closed'} open={!!shopMake} spec={shopMake ? shopMake.spec : null} onCreated={(r) => shopMake && shopMade(shopMake.turn, r)} onClose={() => setShopMake(null)} />
       <ShopStoreDialog key={shopStore} open={!!shopStore} shop={shopStore} onClose={() => setShopStore('')} />
       <HeicDialog open={heicOpen} onClose={() => { setHeicOpen(false); setHeicFiles([]); }} initialFiles={heicFiles} />
       <FaviconsDialog open={iconsOpen} onClose={() => { setIconsOpen(false); setIconsFile(null); }} initialFile={iconsFile} />
       <ModelDialog open={mdlOpen} onClose={() => setMdlOpen(false)} models={BOOT.models || []} value={sel} onUse={setSel} />
-      <Oracle open={talk} onClose={() => setTalk(false)} aiBlock={aiBlock}
+      <Oracle open={talk && !sel.runner} onClose={() => setTalk(false)} aiBlock={aiBlock}
         onBuild={(t) => { run(t).catch(() => {}); }}
         onKeep={(ts) => {
           const pairs = [];
           for (let k = 0; k + 1 < ts.length; k += 2) pairs.push({old: true, task: ts[k].content, files: [], t: {...newTurn(ts[k].content), answer: ts[k + 1].content, status: 'Done'}});
           setTurns((all) => [...all, ...pairs]);
-          ts.forEach((m) => hist.current.push(m)); persist(chatId); void roll();
+          ts.forEach((m) => hist.current.push(m)); persist(chatIdRef.current); void roll();
         }} />
       <ComputerDialog open={pcOpen} onClose={() => setPcOpen(false)} connected={connected} onConnected={(id) => setConnected((c) => [...new Set([...c, id])])} picked={picked} setPicked={setPicked} />
     </ExplainContext.Provider>

@@ -1,3 +1,5 @@
+import { cleanSite } from '../src/sites.js';
+import { runTask, withSiteSpec } from '../src/loop.js';
 // A task on the computer in the visitor's own browser: chat thinks, the page (here a stand-in) answers the computer calls.
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -108,7 +110,7 @@ describe('a task over the socket', () => {
     await job;
     expect(t.calls).toEqual(['start', 'write', 'read', 'stop']);
     expect(t.files['site/index.html']).toBe('<h1>Moon Roast</h1>');
-    expect(published).toEqual(['<h1>Moon Roast</h1>']);
+    expect(published).toEqual(['<!--astryx--><h1>Moon Roast</h1>']); // bare HTML gets the app look
     const types = s.sent.map((e) => e.type);
     expect(types).toContain('pod_started');
     expect(s.sent.find((e) => e.type === 'pod_started').provider).toBe('your browser');
@@ -297,4 +299,68 @@ describe('the browser model frame (inference serves the model; chat frames that 
     expect(inferenceOrigin({})).toBe('https://inference.flisk.si');
     expect(inferenceOrigin({ INFERENCE_URL: 'not a url' })).toBe('https://inference.flisk.si');
   });
+});
+
+test('an offline computer never tries a system, and a failed publish is said plainly', async () => {
+  const ran = [];
+  const computer = {
+    offline: true,
+    start: async () => ({ status: 201, data: { id: 'p1', provider: 'browser' } }),
+    stop: async () => ({ status: 200, data: {} }),
+    run: async (id, command) => (ran.push(command), { status: 200, data: { exitCode: 0, stdout: '', stderr: '' } }),
+    write: async () => ({ status: 200, data: {} }),
+    read: async () => ({ error: 'No such file' }),
+  };
+  const replies = [
+    JSON.stringify({ system: { title: 'CRM', services: [{ name: 'contacts', does: 'contacts', fields: ['name'] }, { name: 'deals', does: 'deals', fields: ['title'] }] } }),
+    '{"publish": "~/site/index.html"}',
+    '{"say": "Your CRM site is set up."}',
+  ];
+  let i = 0;
+  const r = await runTask({ task: 'build a crm website', computer, model: async () => ({ text: replies[Math.min(i++, 2)] }), publish: async () => ({ url: 'x' }) });
+  expect(ran).toEqual([]);
+  expect(r.answer).toStartWith('Nothing was published');
+  expect(r.links).toEqual([]);
+});
+
+test('an offline system request is refused before startup', async () => {
+  let starts = 0;
+  const computer = { offline: true, start: async () => { starts++; throw new Error('unexpected start'); } };
+  const system = { title: 'Directory', services: [{ name: 'contacts', does: 'contacts', fields: ['name'] }, { name: 'deals', does: 'deals', fields: ['title'] }] };
+  const seen = [];
+  const reply = scripted([JSON.stringify({ system }), '{"say":"I can make a demo."}']);
+  await runTask({ task: 'make a directory', computer, model: (messages) => {
+    seen.push(messages.at(-1).content);
+    return reply();
+  } });
+  expect(starts).toBe(0);
+  expect(seen[1]).toContain('self-contained index.html');
+});
+
+test('a socket edit loads the linked page and preserves its menu', async () => {
+  const s = fakeSocket(tab().page);
+  const spec = cleanSite({ layout: 'menu', title: 'Crumb', sections: [{ name: 'Bread', items: [{ name: 'Sourdough loaf', price: '£4' }] }] });
+  const model = scripted([JSON.stringify({ site: { layout: 'menu', title: 'Crumb', about: 'Cakes to order.' } }), '{"say":"Done"}']);
+  const gate = async () => ({ model, maxSteps: 5, modelName: 'The free AI', vision: false });
+  const pages = [];
+  const job = runOverSocket(s, {
+    gate, origin: ORIGIN,
+    loadSite: async (id) => id === '0123456789abcdef' ? withSiteSpec('<html><body></body></html>', spec) : '',
+    publish: async (html) => (pages.push(html), { url: ORIGIN + '/s/1111111111111111' }),
+  });
+  s.say({ type: 'task', task: 'Add cakes to order to the about section', history: [{ role: 'assistant', content: ORIGIN + '/s/0123456789abcdef' }], files: [] });
+  await job;
+  expect(pages).toHaveLength(1);
+  expect(pages[0]).toContain('Sourdough loaf');
+  expect(pages[0]).toContain('Cakes to order.');
+});
+
+test('a computer with no network is never ordered to build a system first', async () => {
+  const system = async (offline) => {
+    let seen = '';
+    await runTask({ task: 'build a crm website', computer: { offline }, model: async (messages) => ((seen ||= messages[0].content), { text: '{"say": "ok"}' }), publish: async () => ({}) });
+    return seen;
+  };
+  expect(await system(false)).toContain('your FIRST action must be the "system" action');
+  expect(await system(true)).not.toContain('your FIRST action must be the "system" action');
 });

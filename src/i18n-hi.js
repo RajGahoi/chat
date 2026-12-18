@@ -4,6 +4,12 @@
 import { langScript } from './i18n-ja.js';
 
 export const HI = {
+  'Drawing a landing page': 'लैंडिंग पेज बना रहे हैं',
+  'Drawing a portfolio page': 'पोर्टफ़ोलियो पेज बना रहे हैं',
+  'Drawing a menu page': 'मेनू पेज बना रहे हैं',
+  'Drawing an event page': 'इवेंट पेज बना रहे हैं',
+  'Drawing a pricing page': 'मूल्य सूची का पेज बना रहे हैं',
+  'Drawing a page': 'पेज बना रहे हैं',
   'Flisk Chat': 'Flisk Chat',
   'New chat': 'नई चैट',
   'Start a fresh chat. Your old chats stay in the list.': 'नई चैट शुरू करें। आपकी पुरानी चैट सूची में बनी रहती हैं।',
@@ -45,6 +51,7 @@ export const HI = {
   'Ask or build…': 'पूछें या बनाएँ…',
   'The + menu': '+ मेन्यू',
   'More': 'और',
+  'More: model, computers, voice, attach': 'और: मॉडल, कंप्यूटर, आवाज़, अटैच',
   'Dictate': 'बोलकर लिखें',
   'Speak your task, it turns into text.': 'अपना कार्य बोलें, वह टेक्स्ट बन जाएगा।',
   'Speak your task, it turns into text': 'अपना कार्य बोलें, वह टेक्स्ट बन जाएगा',
@@ -77,6 +84,7 @@ export const HI = {
   'Tap anything to read what it does, without running it': 'कुछ भी टैप करें और बिना चलाए पढ़ें कि वह क्या करता है',
   'Explain mode: tap any dashed control to read what it does. Nothing will run.': 'समझाने का मोड: किसी भी बिंदीदार बटन पर टैप करके पढ़ें कि वह क्या करता है। कुछ नहीं चलेगा।',
   'Tap anywhere to close': 'बंद करने के लिए कहीं भी टैप करें',
+  'Click anywhere or press Esc to close': 'बंद करने के लिए कहीं भी क्लिक करें या Esc दबाएँ',
   'What this does': 'यह क्या करता है',
   'Earth': 'पृथ्वी',
   'Light': 'हल्का',
@@ -101,6 +109,7 @@ export const HI = {
   'Something went wrong.': 'कुछ गड़बड़ हो गई।',
   'Try again': 'फिर कोशिश करें',
   'Could not reach Chat. Check your connection and try again.': 'Chat तक नहीं पहुँच सके। अपना कनेक्शन जाँचें और फिर कोशिश करें।',
+  'Voice talk cannot use your AI login. Choose another AI.': 'वॉइस टॉक आपके AI लॉगिन का उपयोग नहीं कर सकता। कोई दूसरा AI चुनें।',
   'Starting a computer in this tab': 'इस टैब में कंप्यूटर शुरू हो रहा है',
   'You can attach up to 3 files.': 'आप अधिकतम 3 फ़ाइलें जोड़ सकते हैं।',
   'Live': 'लाइव',
@@ -198,6 +207,7 @@ export const HI = {
 };
 
 export const HI_PATTERNS = [
+  [/^Look of the page: (.+)$/, (m) => `पेज का रूप: ${{ earth: 'पृथ्वी', light: 'हल्का', dark: 'गहरा', system: 'सिस्टम' }[String(m[1]).toLowerCase()] || m[1]}`],
   [/^Good (morning|afternoon|evening), (.+)$/, (m) => `${{ morning: 'सुप्रभात', afternoon: 'नमस्कार', evening: 'शुभ संध्या' }[m[1]]}, ${m[2]}`],
   [/^Good (morning|afternoon|evening)$/, (m) => ({ morning: 'सुप्रभात', afternoon: 'नमस्कार', evening: 'शुभ संध्या' })[m[1]]],
   [/^Tap to try: (.+)$/, (m) => `आज़माने के लिए टैप करें: ${window.__t(m[1])}`],

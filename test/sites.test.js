@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { MAX_LAYOUT_BYTES, parseAction, runTask } from '../src/loop.js';
 import { SYSTEM } from '../src/prompt.js';
 import { BROWSER_NOTE } from '../src/browserpod.js';
-import { ACCENTS, cleanSite, LAYOUTS, photoPrompt, renderSite } from '../src/sites.js';
+import { ACCENTS, SITE_HELP, cleanSite, LAYOUTS, money, photoPrompt, renderSite } from '../src/sites.js';
+import { withPageLang } from '../src/lang.js';
 import { PHOTOS_PER_DAY, PHOTOS_PER_LOGIN, pollinationsPhoto, sitePhoto } from '../src/photo.js';
 
 const PHOTO = `data:image/jpeg;base64,${'A'.repeat(800 * 1024)}`;
@@ -19,8 +20,8 @@ const SAMPLES = {
 };
 
 describe('every layout draws a full page', () => {
-  test('there are five layouts and a sample for each', () => {
-    expect(LAYOUTS).toEqual(Object.keys(SAMPLES));
+  test('every layout is covered by a sample or by the interactive quiz tests', () => {
+    expect(LAYOUTS).toEqual([...Object.keys(SAMPLES), 'quiz', 'crm', 'app']);
   });
 
   for (const [name, raw] of Object.entries(SAMPLES)) {
@@ -124,6 +125,50 @@ describe('the page is safe and honest', () => {
 });
 
 describe('the model can ask for a layout', () => {
+  const quiz = {
+    layout: 'quiz',
+    title: 'Geography quiz',
+    questions: [{ prompt: 'Capital of Japan?', choices: ['Tokyo', 'Osaka'], correctIndex: 0 }],
+  };
+
+  test('quiz actions require valid questions and preserve zero-based answers', () => {
+    expect(parseAction(JSON.stringify({ site: quiz })).spec.questions).toEqual(quiz.questions);
+    for (const question of [
+      { ...quiz.questions[0], correctIndex: 2 },
+      { ...quiz.questions[0], choices: ['Tokyo', ' Tokyo '] },
+      { ...quiz.questions[0], choices: ['Tokyo', ''] },
+      { ...quiz.questions[0], prompt: '' },
+    ]) {
+      const action = parseAction(JSON.stringify({ site: { ...quiz, questions: [question] } }));
+      expect(action.type).toBe('bad');
+      expect(action.why).toContain('correctIndex');
+    }
+  });
+
+  test('a single-file quiz uses the site action without requesting a photo', async () => {
+    const published = [];
+    const photoRequests = [];
+    const model = scripted(JSON.stringify({ site: quiz }), '{"say": "Done"}');
+    const result = await runTask({
+      task: 'Make a geography quiz in one HTML file',
+      model,
+      photo: async (...args) => photoRequests.push(args),
+      publish: async (html) => (published.push(html), { url: 'https://chat.flisk.si/s/quiz' }),
+    });
+    expect(result.stats.errors).toBe(0);
+    expect(photoRequests).toHaveLength(0);
+    expect(published).toHaveLength(1);
+    expect(published[0]).toContain('id="quiz-restart"');
+  });
+
+  test('quiz markup keeps prompt and choice text inside the escaped data attribute', () => {
+    const questions = [{ prompt: '</script><p>Question</p>', choices: ['"Quoted"', '<b>Choice</b>'], correctIndex: 1 }];
+    const html = renderSite(cleanSite({ ...quiz, questions }), '', 'ar');
+    expect(html).toContain('<html lang="ar" dir="rtl">');
+    expect(html).toContain('&lt;/script&gt;&lt;p&gt;Question&lt;/p&gt;');
+    expect(html).toContain('&lt;b&gt;Choice&lt;/b&gt;');
+    expect(html).not.toContain('</script><p>');
+  });
   test('the instructions name the layouts, and the in-tab note prefers them', () => {
     for (const l of LAYOUTS) expect(SYSTEM).toContain(l);
     expect(SYSTEM).toContain('{"site":');
@@ -175,10 +220,15 @@ describe('drawing the photo', () => {
     const prep = (sql) => ({
       bind: (...a) => ({
         all: async () => ({ results: [a[1], a[2]].filter((l) => rows.has(`${a[0]}|${l}`)).map((l) => ({ login: l, n: rows.get(`${a[0]}|${l}`) })) }),
-        run: async () => { const k = `${a[0]}|${a[1]}`; rows.set(k, (rows.get(k) || 0) + 1); },
+        run: async () => {
+          const k = `${a[0]}|${a[1]}`;
+          const next = sql.includes('n - 1') ? Math.max(0, (rows.get(k) || 0) - 1) : (rows.get(k) || 0) + 1;
+          rows.set(k, next);
+          return { results: [{ n: next }] };
+        },
       }),
     });
-    return { rows, prepare: prep, batch: async (st) => { for (const x of st) await x.run(); } };
+    return { rows, prepare: prep, batch: async (st) => Promise.all(st.map((x) => x.run())) };
   };
   const ai = (image) => ({ run: async (model, input) => (expect(input.prompt).toBeTruthy(), { image }) });
 
@@ -239,4 +289,326 @@ describe('drawing the photo', () => {
     expect(await sitePhoto({ DB: fakeDb(), NO_POLLINATIONS: '1' }, 'a', 'x', { fetchImpl })).toBe('');
     expect(urls).toEqual([]);
   });
+});
+
+describe('published pages use the page language and RTL direction (#750)', () => {
+  const LOCALES = ['en', 'ja', 'zh', 'hi', 'de', 'uk', 'nl', 'ar', 'fr', 'es', 'da', 'tr'];
+
+  test('renderSite sets <html lang> across all 10 supported locales and dir="rtl" for Arabic', () => {
+    const spec = cleanSite(SAMPLES.landing);
+    for (const loc of LOCALES) {
+      const html = renderSite(spec, '', loc);
+      expect(html).toContain(`<html lang="${loc}"${loc === 'ar' ? ' dir="rtl"' : ''}>`);
+    }
+    // Without an explicit lang (or when defaulted to 'en'), non-Latin text in the spec still sets the language.
+    expect(renderSite(cleanSite({ ...SAMPLES.landing, title: 'カフェ東京' }))).toContain('<html lang="ja">');
+    expect(renderSite(cleanSite({ ...SAMPLES.landing, title: 'مقهى' }), '', 'en')).toContain('<html lang="ar" dir="rtl">');
+  });
+
+  test('withPageLang rewrites default lang="en" or missing lang across all 10 locales, preserves data-* attrs, and fixes stale dir="ltr"', () => {
+    for (const loc of LOCALES) {
+      const out = withPageLang('<!doctype html><html lang="en"><body><p>Hello</p></body></html>', loc);
+      expect(out).toContain(`<html lang="${loc}"${loc === 'ar' ? ' dir="rtl"' : ''}>`);
+      const noLang = withPageLang('<!doctype html><html><body><p>Hello</p></body></html>', loc);
+      expect(noLang).toContain(`<html lang="${loc}"${loc === 'ar' ? ' dir="rtl"' : ''}>`);
+    }
+    expect(withPageLang('<!doctype html><html data-lang="en" data-dir="ltr"><body><p>Hi</p></body></html>', 'ar'))
+      .toContain('<html lang="ar" data-lang="en" data-dir="ltr" dir="rtl">');
+    expect(withPageLang('<!doctype html><html lang="en" dir="ltr"><body><h1>مرحبا</h1></body></html>', 'ar'))
+      .toContain('<html lang="ar" dir="rtl">');
+    expect(withPageLang('<!doctype html><html lang="en"><body><h1>カフェへようこそ</h1></body></html>', '')).toContain('<html lang="ja">');
+    expect(withPageLang('<!doctype html><html lang="en"><body><h1>مرحبا</h1></body></html>', 'en')).toContain('<html lang="ar" dir="rtl">');
+  });
+
+  test('runTask publishes a Japanese custom page with <html lang="ja">', async () => {
+    const files = {};
+    const computer = { start: async () => ({ status: 201, data: { id: 'p1' } }), stop: async () => ({ status: 200, data: {} }), run: async () => ({ status: 200, data: { exitCode: 0 } }), write: async (id, path, content) => ((files[path] = content), { status: 200, data: {} }), read: async (id, path) => (path in files ? { status: 200, data: { encoding: 'utf8', content: files[path] } } : { error: 'ENOENT' }) };
+    const published = [];
+    const out = await runTask({
+      task: 'カフェのランディングページを作ってください',
+      lang: 'ja',
+      computer,
+      model: scripted(
+        JSON.stringify({ write: { path: '~/site/index.html', content: '<!doctype html><html lang="en"><body><h1>カフェ</h1></body></html>' } }),
+        '{"publish": "~/site/index.html"}',
+        '{"say": "公開しました: https://chat.flisk.si/s/abc"}',
+      ),
+      publish: async (html) => (published.push(html), { url: 'https://chat.flisk.si/s/abc' }),
+    });
+    expect(out.stats.errors).toBe(0);
+    expect(published).toHaveLength(1);
+    expect(published[0]).toContain('<html lang="ja">');
+  });
+});
+
+test('both published looks provide 44 px contact and 24 px footer targets', () => {
+  for (const look of ['cinematic', 'editorial']) {
+    const page = renderSite(cleanSite({ ...SAMPLES.landing, look }));
+    expect(page).toMatch(/\.nl\{[^}]*min-width:44px;min-height:44px/);
+    expect(page).toMatch(/footer a\{[^}]*min-width:24px;min-height:24px/);
+  }
+});
+
+describe('a programme keeps the time of day (#828)', () => {
+  const event = (schedule) => renderSite(cleanSite({ layout: 'event', title: 'The Turning Page', about: 'A book club.', when: '2027-01-08 19:00', schedule }));
+
+  test('a date and a time is shown whole', () => {
+    const html = event([{ time: 'January 22, 2027 · 7:00 PM', title: 'Meet', text: 'Bring a book.' }]);
+    expect(html).toContain('January 22, 2027 · 7:00 PM');
+  });
+
+  test('a longer value is cut on a space, with an ellipsis, never mid-word', () => {
+    const html = event([{ time: 'Wednesday, 13 January 2027 · 19:00 onwards, doors at six', title: 'Meet', text: '' }]);
+    expect(html).toContain('Wednesday, 13 January 2027 · 19:00…');
+    // The word the 40-character cut lands in ("onwards,") is not left half-written.
+    expect(html).not.toContain('onw…');
+  });
+
+  test('one day is "The day", several days are "Dates"', () => {
+    expect(event([{ time: 'January 8, 2027 · 7:00 PM', title: 'A', text: '' }, { time: 'January 8, 2027 · 8:00 PM', title: 'B', text: '' }])).toContain('<h2>The day</h2>');
+    expect(event([{ time: 'January 8, 2027 · 7:00 PM', title: 'A', text: '' }, { time: 'January 15, 2027 · 7:00 PM', title: 'B', text: '' }])).toContain('<h2>Dates</h2>');
+    // Times alone never claimed more than one day in the first place.
+    expect(event([{ time: '19:00', title: 'A', text: '' }, { time: '21:00', title: 'B', text: '' }])).toContain('<h2>The day</h2>');
+  });
+
+  test('a word that ends exactly at the limit is kept, so a PM is not dropped', () => {
+    // The text up to and including "PM" is exactly 40 characters, with more after it: the cut must keep "PM".
+    const html = event([{ time: 'Wednesday, 13 September 2027 at 10:00 PM Pacific time', title: 'Meet', text: '' }]);
+    expect(html).toContain('Wednesday, 13 September 2027 at 10:00 PM…');
+  });
+
+  test('a clipped row and an unclipped row on the same day still say "The day"', () => {
+    // The first value is over 40 characters, so it ends in "…"; the second is not clipped.
+    const html = event([
+      { time: 'Wednesday, 13 September 2027 at 10:00 PM Pacific time', title: 'A', text: '' },
+      { time: 'Wednesday, 13 September 2027 at 8:00 PM', title: 'B', text: '' },
+    ]);
+    expect(html).toContain('Wednesday, 13 September 2027 at 10:00 PM…');
+    expect(html).toContain('<h2>The day</h2>');
+    // The other way round, and a clipped row on a different day is still "Dates".
+    expect(event([{ time: 'Wednesday, 13 September 2027 at 8:00 PM', title: 'B', text: '' }, { time: 'Wednesday, 13 September 2027 at 10:00 PM Pacific time', title: 'A', text: '' }])).toContain('<h2>The day</h2>');
+    expect(event([{ time: 'Wednesday, 13 September 2027 at 10:00 PM Pacific time', title: 'A', text: '' }, { time: 'Thursday, 14 September 2027 at 8:00 PM', title: 'B', text: '' }])).toContain('<h2>Dates</h2>');
+  });
+
+  test('trailing marks are trimmed without a regex, in linear time on a long run', () => {
+    // A long run of spaces with no punctuation at the end is the input that made the old regexes backtrack.
+    const t0 = Date.now();
+    event([{ time: `January 8, 2027${' '.repeat(20000)}x`, title: 'A', text: '' }]);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(event([{ time: 'January 8, 2027 ·', title: 'A', text: '' }])).toContain('January 8, 2027');
+  });
+
+  test('ordinary date-and-time formats do not make one day look like several', () => {
+    const one = (a, b) => event([{ time: a, title: 'A', text: '' }, { time: b, title: 'B', text: '' }]);
+    for (const [a, b] of [
+      ['Jan 8, 7:00 PM', 'Jan 8, 9:00 PM'],
+      ['Jan 8 at 7 pm', 'Jan 8 at 9 pm'],
+      ['Saturday 19:00', 'Saturday 21:30'],
+      ['January 8, 2027 7:00 PM – 8:00 PM', 'January 8, 2027 8:00 PM – 9:00 PM'],
+      ['2027-01-08 19:00', '2027-01-08 21:00'],
+    ]) expect(one(a, b)).toContain('<h2>The day</h2>');
+    expect(one('Jan 8, 7:00 PM', 'Jan 9, 7:00 PM')).toContain('<h2>Dates</h2>');
+    expect(one('Saturday 19:00', 'Sunday 19:00')).toContain('<h2>Dates</h2>');
+  });
+});
+
+test('published About copy renders inline formatting, line breaks and lists', () => {
+  const html = renderSite(cleanSite({ layout: 'landing', title: 'カフェ東京', about: '**営業時間**\r\n月〜金 8:00–19:00\r\n- __土・日__\r\n- `水曜日`' }));
+  expect(html).toContain('<p><strong>営業時間</strong><br>月〜金 8:00–19:00</p>');
+  expect(html).toContain('<ul><li><strong>土・日</strong></li><li><code>水曜日</code></li></ul>');
+});
+
+describe('a price says which currency it is in (#826)', () => {
+  const plan = (price, extra = {}) => ({ layout: 'prices', title: 'Tidy', about: 'Weekly cleaning.', plans: [{ name: 'Basic', price, per: 'month', features: ['Kitchen'] }], ...extra });
+
+  test('a bare number takes the page currency, in the plans and in the facts strip', () => {
+    const html = renderSite(cleanSite(plan('29', { currency: '€' })));
+    expect(html).toContain('€29<small> / month</small>');
+    expect(html).not.toContain('>29<small>');
+    expect(html).toContain('Basic €29');
+  });
+
+  test('a price that already carries a symbol is left as the model wrote it', () => {
+    const html = renderSite(cleanSite(plan('£29', { currency: '€' })));
+    expect(html).toContain('£29<small> / month</small>');
+    expect(html).not.toContain('€£29');
+  });
+
+  test('a decimal price takes the currency too', () => {
+    const html = renderSite(cleanSite(plan('4.50', { currency: '$' })));
+    expect(html).toContain('$4.50');
+  });
+
+  test('menu items get it as well', () => {
+    const raw = { layout: 'menu', title: 'Hearth & Crumb', about: 'Bread every morning.', currency: '£', sections: [{ name: 'Bread', items: [{ name: 'Sourdough', price: '4.50' }] }] };
+    expect(renderSite(cleanSite(raw))).toContain('£4.50');
+  });
+
+  test('with no page currency a bare price is shown as it came', () => {
+    expect(renderSite(cleanSite(plan('29')))).toContain('>29<small> / month</small>');
+  });
+
+  test('the prompt the model reads shows a currency in both price examples', () => {
+    expect(SITE_HELP).toContain('"price": "€29"');
+    expect(SITE_HELP).toContain('"price": "£4.50"');
+    expect(SITE_HELP).toContain('"currency"');
+  });
+
+  test('money leaves a symbol-carrying price alone and prefixes a bare one', () => {
+    expect(money('£29', '€')).toBe('£29');
+    expect(money('29', '€')).toBe('€29');
+    expect(money('', '€')).toBe('');
+  });
+});
+
+test('both published looks disable smooth scrolling under prefers-reduced-motion: reduce (#832)', () => {
+  for (const look of ['cinematic', 'editorial']) {
+    const page = renderSite(cleanSite({ ...SAMPLES.landing, look }));
+    expect(page).toMatch(/@media \(prefers-reduced-motion:reduce\)\{[^}]*html\{scroll-behavior:auto\}/);
+  }
+});
+
+describe('descriptive About and Skills sections (#831)', () => {
+  for (const look of ['editorial', 'cinematic']) {
+    test(`${look}: portfolio without about shows Skills`, () => {
+      const html = renderSite(cleanSite({
+        layout: 'portfolio',
+        look,
+        title: 'X',
+        skills: ['a', 'b'],
+      }));
+
+      expect(html).toContain('<h1>X</h1>');
+      expect(html).not.toContain('<h2>X</h2>');
+      expect(html).toContain('<h2>What I work with</h2>');
+      expect(html).toMatch(/class="lb">(?:<b>.*?<\/b> )?Skills<\/p>/);
+      expect(html).not.toMatch(/class="lb">(?:<b>.*?<\/b> )?About<\/p>/);
+      expect(html).not.toContain('class="lead"');
+      expect(html).toContain('<ul class="tags"><li>a</li><li>b</li></ul>');
+    });
+
+    test(`${look}: portfolio with about keeps its About section`, () => {
+      const html = renderSite(cleanSite({
+        layout: 'portfolio',
+        look,
+        title: 'X',
+        about: 'I design websites.',
+        skills: ['Design'],
+      }));
+
+      expect(html).toContain('<h2>About me</h2>');
+      expect(html).toContain('<div class="lead"><p>I design websites.</p></div>');
+      expect(html).not.toContain('<h2>X</h2>');
+    });
+  }
+
+  for (const layout of ['landing', 'menu', 'event', 'prices']) {
+    test(`${layout}: About does not repeat the page title`, () => {
+      for (const tagline of ['', 'X']) {
+        const html = renderSite(cleanSite({
+          layout,
+          title: 'X',
+          tagline,
+          about: 'More information.',
+        }));
+
+        expect(html).toContain('<h1>X</h1>');
+        expect(html).toContain('<h2>About</h2>');
+        expect(html).not.toContain('<h2>X</h2>');
+        expect(html).toContain('<div class="lead"><p>More information.</p></div>');
+      }
+    });
+  }
+
+  test('a distinct tagline is preserved', () => {
+    const html = renderSite(cleanSite({
+      layout: 'portfolio',
+      title: 'X',
+      tagline: 'Illustrator',
+      about: 'I draw books.',
+    }));
+
+    expect(html).toContain('<h2>Illustrator</h2>');
+  });
+
+  test('portfolio without about or skills has no About section', () => {
+    const html = renderSite(cleanSite({
+      layout: 'portfolio',
+      title: 'X',
+    }));
+
+    expect(html).not.toContain('<h2>About me</h2>');
+    expect(html).not.toContain('<h2>What I work with</h2>');
+    expect(html).not.toContain('<h2>X</h2>');
+  });
+});
+
+
+describe('fallback heading collisions (#831)', () => {
+  for (const layout of ['landing', 'menu', 'event', 'prices']) {
+    test(`${layout}: title About uses Overview instead`, () => {
+      const html = renderSite(cleanSite({
+        layout,
+        title: 'About',
+        about: 'More information.',
+      }));
+
+      expect(html).toContain('<h1>About</h1>');
+      expect(html).toContain('<h2>Overview</h2>');
+      expect(html).not.toContain('<h2>About</h2>');
+    });
+  }
+
+  test('portfolio titled About me uses a different heading', () => {
+    const html = renderSite(cleanSite({
+      layout: 'portfolio',
+      title: 'About me',
+      about: 'I design websites.',
+    }));
+
+    expect(html).toContain('<h2>About</h2>');
+    expect(html).not.toContain('<h2>About me</h2>');
+  });
+
+  test('portfolio titled What I work with uses Skills', () => {
+    const html = renderSite(cleanSite({
+      layout: 'portfolio',
+      title: 'What I work with',
+      skills: ['Design', 'Research'],
+    }));
+
+    expect(html).toContain('<h2>Skills</h2>');
+    expect(html).not.toContain('<h2>What I work with</h2>');
+  });
+});
+
+test.each(['cinematic', 'editorial'])('localizes Japanese café labels in the %s layout', (look) => {
+  const site = cleanSite({
+    layout: 'landing',
+    look,
+    title: 'さくらカフェ',
+    about: '静かな街角のカフェです。',
+    features: [{ title: 'コーヒー', text: '毎日焙煎しています。' }],
+  });
+  const html = renderSite(site);
+  expect(html).toContain('<html lang="ja">');
+  for (const label of ['ご紹介', '詳しく見る', '概要', 'こだわり', 'お問い合わせ', 'メールアドレスを追加']) {
+    expect(html).toContain(label);
+  }
+  for (const label of ['Introducing', 'Learn more', 'What you get', 'Made with care', 'Get in touch', 'Add your email here']) {
+    expect(html).not.toContain(label);
+  }
+  expect(html).toContain('毎日焙煎しています。');
+  expect(renderSite({ ...site, title: 'Café', about: 'Open daily', features: [] })).toContain('Get in touch');
+});
+
+test('localizes menu controls without translating the menu itself', () => {
+  const site = cleanSite({
+    layout: 'menu', title: 'さくらカフェ', sections: [{ name: 'お飲み物', items: [{ name: 'コーヒー' }] }],
+    hours: ['月曜日 9:00-17:00'],
+  });
+  const html = renderSite(site, '', 'ja');
+  for (const label of ['席を予約する', 'メニューを見る', '営業時間', '住所を追加', '電話番号を追加', 'お飲み物', 'コーヒー']) {
+    expect(html).toContain(label);
+  }
 });

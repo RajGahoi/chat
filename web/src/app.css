@@ -1,10 +1,13 @@
 html,body{height:100%;overflow:hidden;overscroll-behavior:none;-webkit-text-size-adjust:100%}
 .vv-root{position:fixed;left:0;right:0;top:var(--vv-top,0);height:var(--vv-h,100dvh);display:flex;flex-direction:column}
 .vv-root>*{flex:1;min-height:0}
+.file-drop-preview{position:absolute;inset:8px;z-index:100;pointer-events:none;display:grid;place-items:center;border:2px dashed currentColor;border-radius:var(--radius-3,12px);background:var(--color-background,Canvas);color:var(--color-text,CanvasText);opacity:.94}
 .vv-root textarea,.vv-root input,.vv-root [contenteditable]{font-size:16px}
 :root[data-keyboard="closed"] .vv-root{padding-bottom:env(safe-area-inset-bottom)}
 :root[data-keyboard="open"] .vv-root{padding-bottom:0}
 .caption{position:fixed;z-index:50;left:8px;right:8px;top:calc(var(--vv-top,0px) + 8px);padding:12px 14px;border-radius:12px;background:#1d3a8a;color:#fff;font-size:15px;line-height:1.35;box-shadow:0 6px 24px #0006}
+.notice{position:fixed;z-index:50;left:8px;right:8px;top:calc(var(--vv-top,0px) + var(--fbar,0px) + 56px);padding:10px 14px;border-radius:12px;background:#1d3a8a;color:#fff;font-size:15px;line-height:1.35;box-shadow:0 6px 24px #0006;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.notice button{color:#fff;flex-shrink:0}
 
 html[data-scheme=earth] body{background:#000}
 html[data-scheme=earth] body::before{content:"";position:fixed;z-index:0;pointer-events:none;width:80vh;height:80vh;left:calc(90vw - 40vh);top:21vh;border-radius:50%;background:radial-gradient(circle at 72% 28%,rgba(255,255,255,.16),rgba(255,255,255,0) 38%),radial-gradient(circle at 70% 30%,rgba(0,0,0,0) 34%,rgba(0,0,0,.94) 74%),url(https://unpkg.com/three-globe@2.45.6/example/img/earth-blue-marble.jpg) 30% 50%/auto 100%,radial-gradient(circle at 68% 32%,#2a5f96,#0d2a4a 55%,#02060d);box-shadow:0 0 70px rgba(110,160,255,.22)}
@@ -48,23 +51,50 @@ html[data-scheme=earth] [role=menu],html[data-scheme=earth] [role=listbox]{backg
 /* Phone chat header: one row (menu, mode, Sign in, more). It never wraps onto a second line. */
 .chat-head:has(.chat-head-end){flex-wrap:nowrap!important;gap:var(--spacing-1)!important}
 .chat-head .chat-head-end{flex-shrink:0}
+/* The buttons sit at the end of the bar, the menu button at its start. */
+.chat-head>:last-child{margin-inline-start:auto;align-items:center}
 /* Phones up to 400px (375px iPhone SE and mini included, #358): tighter mode buttons and edges, so the more button stays on screen. */
 @media (max-width:400px){.chat-head:has(.chat-head-end){padding-left:var(--spacing-2)!important;padding-right:var(--spacing-2)!important}.chat-head .astryx-segmented-control-item{padding-left:7px!important;padding-right:7px!important}.chat-head .chat-head-end a{padding-left:10px!important;padding-right:10px!important}}
 [role=dialog] .astryx-field,[role=dialog] input{min-width:0}
 
+/* The language pill (LangPill in web/src/App.jsx): a globe and the current language, no chevron. It is one line of fixed height and
+   never shrinks, so it stays on the bar at every width (420, 720, 1100, 1568 px and the phone widths) beside the other header items. */
+.chat-lang{position:relative;flex:none}
+.chat-lang>summary{list-style:none;display:inline-flex;align-items:center;gap:.4rem;box-sizing:border-box;height:32px;padding:0 .85rem;white-space:nowrap;cursor:pointer;color:inherit;font:inherit;font-size:.78rem;font-weight:600;border:1px solid var(--color-border,#8883);border-radius:999px;background:rgba(127,127,127,.08)}
+.chat-lang>summary::-webkit-details-marker{display:none}
+.chat-lang>summary::marker{content:""}
+.chat-lang>summary:hover,.chat-lang[open]>summary{background:rgba(127,127,127,.16)}
+.chat-lang>summary:focus-visible{outline:2px solid #6EE7A0;outline-offset:2px}
+.chat-lang>summary svg{width:1rem;height:1rem;flex:none}
+html[data-scheme=earth] .chat-lang>summary,html[data-scheme=dark] .chat-lang>summary{color:#fff;border-color:rgba(255,255,255,.2);background:rgba(255,255,255,.05)}
+html[data-scheme=earth] .chat-lang>summary:hover,html[data-scheme=earth] .chat-lang[open]>summary,html[data-scheme=dark] .chat-lang>summary:hover,html[data-scheme=dark] .chat-lang[open]>summary{background:rgba(255,255,255,.1)}
+.chat-lang-menu{position:absolute;right:0;top:calc(100% + .25rem);z-index:60;display:flex;flex-direction:column;min-width:11rem;padding:.35rem;border:1px solid var(--color-border,#8884);border-radius:12px;background:var(--color-background-surface,#fff);color:inherit;box-shadow:0 12px 32px rgba(0,0,0,.25)}
+html[data-scheme=earth] .chat-lang-menu,html[data-scheme=dark] .chat-lang-menu{background:#0b0b0c;color:#EDEDEE;border-color:rgba(255,255,255,.12)}
+.chat-lang[data-edge=start] .chat-lang-menu{left:0;right:auto}
+.chat-lang-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.45rem .6rem;border-radius:8px;color:inherit;text-decoration:none;white-space:nowrap;font-size:.9rem}
+.chat-lang-row:hover,.chat-lang-row:focus-visible{background:rgba(127,127,127,.14)}
+.chat-lang-row:focus-visible{outline:2px solid #6EE7A0;outline-offset:-2px}
+.chat-lang-row[aria-current=true]{font-weight:600}
+.chat-lang-check{color:#6EE7A0}
+@media (pointer:coarse){.chat-lang>summary{min-height:44px;min-width:44px}}
+/* Phone bar up to 420 px (App.jsx HeaderEnd moves Sign in into More there): the pill is narrower, about 55 px for EN and 75 px for
+   日本語, so the title and the mode control keep their room at 360 px. */
+@media (max-width:420px){.chat-lang>summary{padding:0 .55rem;gap:.3rem}}
+
 /* Cards a turn shows beside its text (web/src/Cards.jsx), ported from /classic. */
 .wg, .wcard { border: 1px solid var(--color-border, #8883); border-radius: 12px; padding: 12px 14px; max-width: 640px; font-size: 14px; background: var(--color-background-surface, #fff); }
 /* Cards sit on a solid surface: on Earth the globe behind made text over its bright side unreadable. */
-html[data-scheme=earth] .wg, html[data-scheme=earth] .wcard { background: rgba(14, 14, 16, .94); text-shadow: none; }
+html[data-scheme=earth] .wg, html[data-scheme=earth] .wcard { background: rgba(14, 14, 16, .94); text-shadow: none; --widget-text-secondary: #888; }
 .wg svg { width: 100%; height: auto; display: block; }
 .wtitle { font-weight: 600; margin-bottom: 8px; }
-.wsrc, .gdim { color: #888; font-size: 12px; margin-top: 6px; }
+.wsrc, .gdim, .wunit, .wmeta, .wsvc span, .gplaces span, .wctop span, .wrmeta { color: var(--widget-text-secondary, var(--color-text-secondary)); }
+.wsrc, .gdim { font-size: 12px; margin-top: 6px; }
 .wgweb { color: #888; font-size: 13px; padding: 6px 12px; }
 .wtop { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
 .wbig { display: flex; align-items: center; gap: 6px; }
 .wtemp { font-size: 40px; font-weight: 600; line-height: 1; }
-.wunit { color: #888; align-self: flex-start; }
-.wmeta { display: flex; flex-direction: column; font-size: 13px; color: #888; }
+.wunit { align-self: flex-start; }
+.wmeta { display: flex; flex-direction: column; font-size: 13px; }
 .wmeta span:first-child { color: inherit; font-weight: 500; }
 .wplace { margin-left: auto; font-weight: 600; }
 .wline { margin: 8px 0; }
@@ -79,7 +109,7 @@ html[data-scheme=earth] .wg, html[data-scheme=earth] .wcard { background: rgba(1
 .wlg.off { opacity: .45; text-decoration: line-through; }
 .wsvc { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .wsvc li { display: flex; gap: 8px; align-items: center; }
-.wsvc span { color: #888; font-size: 12px; }
+.wsvc span { font-size: 12px; }
 .wsvc em { margin-left: auto; font-style: normal; font-size: 12px; }
 .wdot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; background: #F5A623; }
 .wdot.ok { background: #1FA463; }
@@ -89,7 +119,8 @@ html[data-scheme=earth] .wg, html[data-scheme=earth] .wcard { background: rgba(1
 .gscore b { font-size: 28px; }
 .gscore span { color: #888; font-size: 12px; }
 .gfix p, .wgrow p { margin: 0 0 6px; }
-.dsky { display: flex; align-items: center; gap: 8px; opacity: .75; font-size: 13px; margin: 4px 0 8px; }
+.dsky { display: flex; align-items: center; gap: 8px; color: var(--color-text-secondary); font-size: 13px; margin: 4px 0 8px; }
+html[data-scheme=earth] .dsky { color: inherit; opacity: .75; }
 .wg .dsky svg { width: 30px; height: 30px; flex: none; }
 .dlist { margin: 0 0 8px; padding-left: 20px; }
 .dlist li { margin: 6px 0; }
@@ -97,19 +128,19 @@ html[data-scheme=earth] .wg, html[data-scheme=earth] .wcard { background: rgba(1
 .dlist li em { display: block; font-style: normal; font-size: 12px; opacity: .7; }
 .gpitch { font-style: italic; }
 .gplaces { margin: 0; padding-left: 18px; }
-.gplaces span { display: block; color: #888; font-size: 12px; }
+.gplaces span { display: block; font-size: 12px; }
 .gmail { border-top: 1px solid var(--color-border, #8883); padding-top: 8px; margin-top: 8px; }
 .gto { color: #888; font-size: 12px; }
 .gbody { white-space: pre-wrap; margin: 4px 0 8px; }
 .gacts { display: flex; flex-wrap: wrap; gap: 6px; }
 .wctop { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.wctop span { color: #888; font-size: 12px; }
+.wctop span { font-size: 12px; }
 .wrow { display: flex; gap: 8px; }
 .wrow input { flex: 1; min-width: 0; font: 13px ui-monospace, monospace; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--color-border, #8885); background: transparent; color: inherit; }
 .wchips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .wchips button { font: 12px ui-monospace, monospace; border: 1px solid var(--color-border, #8884); background: none; color: inherit; border-radius: 999px; padding: 4px 10px; cursor: pointer; min-height: 28px; }
 .wrres { margin-top: 10px; }
-.wrmeta { display: flex; gap: 10px; align-items: center; font-size: 12px; color: #888; }
+.wrmeta { display: flex; gap: 10px; align-items: center; font-size: 12px; }
 .wrmeta button { margin-left: auto; font: inherit; background: none; border: none; color: inherit; cursor: pointer; text-decoration: underline; }
 .wrst { color: #1FA463; font-weight: 600; }
 .wrst.bad { color: #E5484D; }
@@ -123,11 +154,11 @@ html[data-scheme=earth] .wg, html[data-scheme=earth] .wcard { background: rgba(1
 .caption.voice-note{top:auto;bottom:calc(100vh - var(--vv-top,0px) - var(--vv-h,100vh) + 132px);left:50%;right:auto;transform:translateX(-50%);white-space:nowrap;pointer-events:none;font-weight:600;background:#111}
 
 /* The composer is one row: + , the text, send. Astryx stacks header, input and footer; here they share a grid row. */
-.one-row > div{display:grid!important;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:end;column-gap:var(--spacing-1,4px);row-gap:0;padding:var(--spacing-1,4px) var(--spacing-2,8px)!important}
+.one-row > div{display:grid!important;grid-template-columns:auto minmax(0,1fr) minmax(0,max-content) auto;align-items:end;column-gap:var(--spacing-1,4px);row-gap:0;padding:var(--spacing-1,4px) var(--spacing-2,8px)!important}
 .one-row > div > div:first-child{grid-column:1;grid-row:2;align-self:end}
 .one-row > div > div:nth-child(2){grid-column:1/-1;grid-row:1;padding-inline:8px}
 .one-row > div > div:last-child{display:contents!important}
-.one-row > div > div:last-child > div:first-child{grid-column:3;grid-row:2;align-self:end;justify-self:end;margin-right:4px}
+.one-row > div > div:last-child > div:first-child{grid-column:3;grid-row:2;align-self:end;justify-self:end;min-width:0;max-width:100%;margin-inline-end:4px}
 .one-row > div > div:last-child > div:last-child{grid-column:4;grid-row:2;align-self:end}
 
 /* + menu scenes: a tiny working UI per row, one 5 s timeline, spring easing. Rests at 100 x 30, zooms on hover.
@@ -246,7 +277,7 @@ html[data-scheme] .astryx-app-shell .one-row .astryx-chat-composer-input, html[d
 .page-panel{display:flex;flex-direction:column;width:min(48%,640px);min-width:360px;flex-shrink:0;border-inline-start:1px solid var(--color-border,#8884);background:var(--color-background-surface,#262626);min-height:0}
 .page-panel-bar{padding:var(--spacing-2) var(--spacing-3);border-block-end:1px solid var(--color-border,#8884)}
 .page-panel-frame{flex:1;width:100%;border:0;background:#fff;min-height:0}
-@media (max-width:767px){.page-panel{position:fixed;inset:0;z-index:60;width:100%;min-width:0}}
+@media (max-width:767px){.page-panel{position:fixed;inset:0;top:calc(var(--vv-top,0px) + var(--fbar,0px));z-index:60;width:100%;min-width:0}}
 
 /* Settings dialog (the Astryx settings-dialog template): section list on the left, the chosen section on the right. */
 .settings-dialog{display:flex;flex-direction:column;gap:var(--spacing-4);max-height:min(86dvh,720px);min-height:0}
@@ -263,6 +294,18 @@ html[data-scheme] .astryx-app-shell .one-row .astryx-chat-composer-input, html[d
 .earth-content.empty .astryx-chat-layout { justify-content: center; }
 .earth-content.empty .astryx-chat-layout > div:first-child { flex: 0 0 auto; }
 .earth-content.empty .astryx-chat-layout > div:last-child { position: static; }
+/* The greeting and the examples are one centred column over the box. */
+.earth-content.empty .astryx-chat-message.start{flex-direction:column;align-items:center;text-align:center;gap:var(--spacing-4,16px)}
+.earth-content.empty .start>div:last-child,.earth-content.empty .start>div:last-child>div{width:100%;align-items:center;gap:var(--spacing-4,16px)}
+.earth-content.empty .start>div:last-child>div>div,.earth-content.empty .start>div:last-child>div>div>div{align-items:center;max-width:100%}
+.earth-content.empty .start .chips{justify-content:center}
+.earth-content.empty .start .greet{font-size:clamp(1.5rem,1rem + 1.6vw,2.125rem);font-weight:500;line-height:1.2;letter-spacing:-.02em;text-wrap:balance}
+.earth-content.empty .start .sub{text-wrap:balance}
+.start .chips button{border:1px solid var(--color-border,#8884);border-radius:999px}
+/* A short screen keeps the words and drops the picture above them. */
+@media (max-height:640px){.earth-content.empty .start>div:first-child:not(:only-child){display:none}.earth-content.empty .start>div:last-child,.earth-content.empty .start>div:last-child>div{gap:var(--spacing-2,8px)}.earth-content.empty .start .greet{font-size:1.25rem}}
+/* A phone held sideways: the greeting and the box do not both fit, so the greeting shrinks and scrolls and the box stays on screen. */
+@media (max-height:500px){.earth-content.empty .astryx-chat-layout > div:first-child{flex:0 1 auto;min-height:0;overflow-y:auto}}
 /* The drawer (Questions, ⌘K menu, held-⌘ list) sits above the one-row grid inside the same box: undo the row's grid rules for it. */
 .astryx-chat-composer.one-row > .astryx-chat-composer-drawer { display: block !important; padding: 12px 16px 40px !important; /* Astryx's own: the bottom 40px sit under the row */ }
 .astryx-chat-composer.one-row > .astryx-chat-composer-drawer > div, .astryx-chat-composer.one-row > .astryx-chat-composer-drawer > div > div { display: block !important; min-height: 0 !important; grid-column: auto !important; grid-row: auto !important; align-self: auto !important; }
@@ -279,6 +322,8 @@ html[data-scheme] .astryx-app-shell .one-row .astryx-chat-composer-input, html[d
 .cmdk-empty { padding: var(--spacing-3); }
 .plug-row { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; padding: 8px; background: transparent; color: inherit; border: 0; border-radius: var(--radius); }
 .plug-row:not(:disabled):hover, .plug-row:focus-visible { background: var(--color-background-secondary, #8882); }
+/* A phone: the four tabs drop their icons and take the width their words need, so none is cut to "A." (the row scrolls if it must). */
+@media (max-width:480px){.plug-tabs{overflow-x:auto;flex-shrink:0}.plug-tabs .astryx-segmented-control-item{flex:1 0 auto!important;padding-inline:6px!important}.plug-tabs .astryx-segmented-control-item span:has(> svg){display:none}}
 
 /* Start screen: the drawer grows the box upward over the empty space, so the greeting and the box do not jump when ⌘ is held or ⌘K opens. */
 .earth-content.empty .astryx-chat-composer.one-row { position: relative; }
@@ -293,6 +338,7 @@ html[data-scheme] .astryx-app-shell .one-row .astryx-chat-composer-input, html[d
 @media (prefers-reduced-motion:reduce){.ans-tools{transition:none}}
 
 /* Chat rows: the pin, rename and delete icons show on hover or keyboard focus, and on the open chat; always on touch screens. */
+.chat-row[data-name-match]{outline:1px solid currentColor;outline-offset:-1px}
 .chat-row .row-actions{opacity:0;transition:opacity .12s ease}
 .chat-row:hover .row-actions,.chat-row:focus-within .row-actions,.chat-row[data-selected] .row-actions{opacity:1}
 @media (hover:none){.chat-row .row-actions{opacity:1}}
@@ -303,7 +349,7 @@ html[data-scheme] .astryx-app-shell .one-row .astryx-chat-composer-input, html[d
 
 .ans-user .ans-tools{justify-content:flex-end}
 /* The message box is always two rows: the text across the whole box, then one quiet row with +, the modes and send. */
-html .astryx-chat-composer.astryx-chat-composer.one-row .astryx-segmented-control{background:transparent!important;padding:0!important;gap:0!important}
+html .astryx-chat-composer.astryx-chat-composer.one-row .astryx-segmented-control{background:transparent!important;padding:0!important;gap:0!important;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
 html .astryx-chat-composer.astryx-chat-composer.one-row .astryx-segmented-control-item{min-width:0!important;padding-inline:8px!important;font-size:12px!important}
 @media (max-width:600px){
 html .astryx-chat-composer.astryx-chat-composer.one-row .astryx-segmented-control-item svg,
@@ -313,7 +359,33 @@ html .astryx-chat-composer.astryx-chat-composer.one-row .astryx-segmented-contro
 @media (max-width:360px){
 html .astryx-chat-composer.astryx-chat-composer.one-row .astryx-segmented-control-item{padding-inline:5px!important}
 }
-/* On phones, long text scrolls inside the box, so the send button stays on screen. */
-@media (max-width:600px){
+/* Up to 480px an unchosen mode has no name (Modes.jsx useNarrow), so its icon is all there is: show it, on a 44px target. */
+@media (max-width:480px){
+html .astryx-chat-composer.astryx-chat-composer.one-row .astryx-segmented-control-item{min-width:44px!important;min-height:44px!important}
+html .astryx-chat-composer.astryx-chat-composer.one-row .astryx-segmented-control-item[aria-checked="false"] svg{display:block!important}
+html .astryx-chat-composer.astryx-chat-composer.one-row .astryx-segmented-control-item[aria-checked="false"] :has(> svg){display:inline-flex!important}
+}
+/* On phones, also held sideways, long text scrolls inside the box, so the send button stays on screen. */
+@media (max-width:600px),(max-height:500px){
 html .astryx-chat-composer.astryx-chat-composer.one-row [contenteditable]{max-height:66px!important;overflow-y:auto!important}
 }
+
+/* Shortcut keycaps are physical keys: keep ⌘ ⇧ O left-to-right on RTL pages (#731). The cluster still sits at the button's inline-end. */
+.astryx-kbd{direction:ltr;unicode-bidi:isolate}
+
+/* A short window (200% zoom, a phone held sideways): the + menu's header and footer left its rows a 16px strip, so the whole
+   menu scrolls instead (#919). Only a menu with a header has a div before it. */
+@media (max-height:700px){
+.astryx-popover div:has(> div + .astryx-dropdown-menu){overflow-y:auto!important;overscroll-behavior:contain}
+.astryx-popover div:has(> div + .astryx-dropdown-menu) > *{flex-shrink:0!important;max-height:none!important}
+}
+
+/* An answer with an interface (docs/adr/0004) takes the full row; the interface's own look comes from openui.css. */
+.ui-answer{display:flex;flex-direction:column;gap:var(--spacing-3);width:100%;min-width:0}
+.ui-block{min-width:0;max-width:100%}
+.ui-host{min-width:0}
+.ui-words{white-space:pre-wrap;overflow-wrap:anywhere}
+.ui-words + button{margin-top:var(--spacing-2)}
+.astryx-chat-message-bubble:has(.ui-answer),.ans-wrap:has(.ui-answer){width:100%}
+/* The answer column shrinks to its words; an interface needs the whole of it, or its charts and tables are squeezed. */
+div:has(> .ans-wrap .ui-answer){width:100%}

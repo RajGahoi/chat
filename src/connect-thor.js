@@ -3,7 +3,8 @@
 // and signs the visitor in, the same way /auth/done does. Nothing in this file reads or prints a Thor token.
 import { verifyLoginToken } from './login-token.js';
 import { makeSession } from './session.js';
-import { saveConnectorGrant } from './connector-grants.js';
+import { loadConnectorGrant, saveConnectorGrant } from './connector-grants.js';
+import { connectorsOrigin, mintAppToken, readAction } from './connectors-gateway.js';
 
 const STATE = '__Host-chat_thor_state';
 const PENDING = 600;
@@ -19,6 +20,36 @@ export function thorStart(env, origin) {
   to.searchParams.set('connect', 'thor');
   to.searchParams.set('return', back.href);
   return new Response(null, { status: 302, headers: { location: to.href, 'set-cookie': stateCookie(state, PENDING), 'cache-control': 'no-store' } });
+}
+
+// The one connector this file connects and reads. ADR 0106: the admin connector connectors/thor.json (read only, direct OAuth). The
+// storefront grant is commerce's and is not used here. Connect and read must name the same connector, or the grant saved by the
+// connect is never found by the reads (409 not_connected).
+export const THOR_CONNECTOR = 'thor';
+
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+
+// With CONNECTORS_GATEWAY on: a page that POSTs a form to connectors.flisk.si/connect/thor/start with a fresh manage token (field t, in the
+// body, never in a URL) and return = this chat's home (ADR 0106: the admin connector thor). The connectors service then runs Thor's
+// consent (direct OAuth) and stores the grant in its vault under THOR_CONNECTOR.
+// Null when no token can be minted (the caller sends the visitor to sign in). The token is short lived and sent to its own origin only.
+export async function thorGatewayStart(env, login, origin, now = Date.now()) {
+  const token = await mintAppToken(env, login, ['manage'], now);
+  if (!token) return null;
+  const action = `${connectorsOrigin(env)}/connect/${THOR_CONNECTOR}/start`;
+  const back = new URL('/?connected=thor', origin).href;
+  const page = `<!doctype html><meta charset="utf-8"><title>Connecting Thor</title><form id="f" method="post" action="${esc(action)}"><input type="hidden" name="t" value="${esc(token)}"><input type="hidden" name="return" value="${esc(back)}"><noscript><button>Continue to Thor</button></noscript></form><script>document.getElementById("f").submit()</script>`;
+  return new Response(page, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': `default-src 'none'; script-src 'unsafe-inline'; form-action ${connectorsOrigin(env)}; frame-ancestors 'none'` } });
+}
+
+// With CONNECTORS_GATEWAY on: the Thor projects this login can reach (no project), or the stores of one project (discover_store), read
+// through the gateway. Answers the gateway's answer as { status, body } with its data unwrapped.
+export async function thorGatewayStores(env, login, project = '', fetchImpl = fetch, now = Date.now()) {
+  const r = project
+    ? await readAction(env, login, THOR_CONNECTOR, 'discover_store', { project }, fetchImpl, now)
+    : await readAction(env, login, THOR_CONNECTOR, 'projects_list', {}, fetchImpl, now);
+  if (r.status !== 200) return { status: r.status, body: r.body };
+  return { status: 200, body: r.body?.result?.data ?? { error: 'the connectors service sent no data' } };
 }
 
 const fail = (why) => new Response(`Thor did not connect: ${why}. Go back to chat and try again.`, { status: 400, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
@@ -39,4 +70,22 @@ export async function thorDone(request, env, origin, now = Date.now()) {
   headers.append('set-cookie', await makeSession(env, who.login, now));
   headers.append('set-cookie', stateCookie('', 0));
   return new Response(null, { status: 303, headers });
+}
+
+// GET /connect/thor/stores: what the signed-in person's Thor grant can see, read through login.flisk.si (which alone can open
+// the grant). Login refreshes an expired access token and hands back a new grant; chat stores it in place of the old one.
+export async function thorStores(env, login, fetchImpl = fetch) {
+  const grant = await loadConnectorGrant(env, login, 'thor');
+  if (!grant) return { status: 404, body: { error: 'no Thor store connected' } };
+  const r = await fetchImpl(new URL('/thor/read', env.LOGIN_ORIGIN || 'https://login.flisk.si'), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${grant}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ calls: [{ name: 'list_projects', arguments: {} }] }),
+  }).catch(() => null);
+  if (!r) return { status: 502, body: { error: 'login did not answer' } };
+  if (r.status === 401) return { status: 401, body: { error: 'Thor asks to connect again' } };
+  const out = await r.json().catch(() => null);
+  if (!out) return { status: 502, body: { error: `login answered ${r.status}` } };
+  if (typeof out.grant === 'string' && out.grant.startsWith('t1.')) await saveConnectorGrant(env, login, 'thor', out.grant);
+  return { status: r.status, body: { tools: out.tools || [], results: out.results || [], error: out.error } };
 }

@@ -1,4 +1,4 @@
-import {createContext, useContext, useEffect, useRef, useState} from 'react';
+import {createContext, useContext, useEffect, useId, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {Brand, BRAND_NAME} from './Brand.jsx';
@@ -13,7 +13,8 @@ const HOLD_MS = 600;
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
 const KEY_NAMES = {mod: MAC ? '⌘' : 'Ctrl', shift: MAC ? '⇧' : 'Shift', alt: MAC ? '⌥' : 'Alt', up: '↑', down: '↓', escape: 'Esc', backspace: '⌫', enter: '↵'};
 export function TipKeys({keys}) {
-  return <span style={{display: 'inline-flex', gap: 4}}>{keys.split('+').map((k) => (
+  // Physical shortcut order stays LTR on RTL pages (same rule as .astryx-kbd in app.css).
+  return <span dir="ltr" style={{display: 'inline-flex', gap: 4, unicodeBidi: 'isolate'}}>{keys.split('+').map((k) => (
     <kbd key={k} style={{font: 'inherit', fontSize: 12, lineHeight: 1, minWidth: 20, padding: '3px 6px', textAlign: 'center', borderRadius: 'var(--radius)', background: '#eee', color: '#111', border: '1px solid #c8c8c8'}}>{KEY_NAMES[k] || k.toUpperCase()}</kbd>))}</span>;
 }
 
@@ -85,18 +86,26 @@ const CSS = `@keyframes peekFade{from{opacity:0}to{opacity:1}}
 @media (prefers-reduced-motion:reduce){.peek-card>*,.peek-brand,.peek-row{animation-duration:.01s;animation-delay:0s}}`;
 
 function Peek({at, title, brand, text, more, scene, scenes, onClose}) {
+  const box = useRef(null), textId = useId(), hintId = useId();
   useEffect(() => {
-    const k = (e) => { if (e.key === 'Escape') onClose(); };
+    const back = document.activeElement;
+    box.current.focus();
+    return () => { if (back && back.isConnected) back.focus(); };
+  }, []);
+  useEffect(() => {
+    // The card holds no controls, so Tab stays on it.
+    const k = (e) => { if (e.key === 'Escape') onClose(); if (e.key === 'Tab') { e.preventDefault(); box.current.focus(); } };
     addEventListener('keydown', k);
     return () => removeEventListener('keydown', k);
   }, [onClose]);
+  const hint = matchMedia('(pointer: coarse)').matches ? 'Tap anywhere to close' : 'Click anywhere or press Esc to close';
   const w = Math.min(scenes ? 380 : 340, innerWidth - 32);
   return (
-    <div role="dialog" aria-modal="true" aria-label={title || BRAND_NAME[brand] || 'What this does'} onPointerDown={onClose}
-      style={{position: 'fixed', inset: 0, zIndex: 100, background: 'rgba(0,0,0,.34)', backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)', animation: 'peekFade .2s ease-out'}}>
+    <div role="dialog" aria-modal="true" aria-label={title || BRAND_NAME[brand] || 'What this does'} ref={box} tabIndex={-1} aria-describedby={textId + ' ' + hintId} onPointerDown={(e) => { e.preventDefault(); onClose(); }}
+      style={{position: 'fixed', inset: 0, top: 'calc(var(--vv-top, 0px) + var(--fbar, 0px))', zIndex: 100, background: 'rgba(0,0,0,.34)', backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)', animation: 'peekFade .2s ease-out'}}>
       <style>{CSS}</style>
       <span aria-hidden="true" style={{position: 'absolute', left: at.x - 20, top: at.y - 20, width: 40, height: 40, borderRadius: '50%', border: '2px solid #7aa2ff', animation: 'peekRing .7s ease-out both', display: 'none', pointerEvents: 'none'}} />
-      <div style={{position: 'absolute', left: '50%', top: '50%', width: w, marginLeft: -w / 2, transform: 'translateY(-50%)', maxHeight: '92vh', overflow: 'auto'}}>
+      <div style={{position: 'absolute', left: '50%', top: '50%', width: w, marginLeft: -w / 2, transform: 'translateY(-50%)', maxHeight: 'calc(100% - 16px)', overflow: 'auto'}}>
         <div className="peek-card" style={{transformOrigin: `${at.x - (innerWidth - w) / 2}px ${at.y - innerHeight / 2 + 80}px`, animation: 'peekGrow .16s ease-out',
           background: '#fff', color: '#111', colorScheme: 'light', borderRadius: 22, padding: 18, boxShadow: '0 24px 70px rgba(0,0,0,.4)'}}>
           <div className="peek-head" style={{display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10}}>
@@ -104,7 +113,7 @@ function Peek({at, title, brand, text, more, scene, scenes, onClose}) {
             <div style={{fontSize: 18, fontWeight: 650}}>{title || BRAND_NAME[brand] || 'What this does'}</div>
           </div>
           {scene && <div className="peek-scene"><Demo kind={scene} /></div>}
-          <div className="peek-text" style={{fontSize: 16, lineHeight: 1.4}}>{text}</div>
+          <div id={textId} className="peek-text" style={{fontSize: 16, lineHeight: 1.4}}>{text}</div>
           {scenes && <div style={{display: 'grid', gap: 10, marginTop: 12}}>
             {scenes.map((s, i) => (
               <div key={s.kind} className="peek-row" style={{animationDelay: (0.3 + i * 0.09) + 's'}}>
@@ -114,7 +123,7 @@ function Peek({at, title, brand, text, more, scene, scenes, onClose}) {
             ))}
           </div>}
           {more && <div className="peek-more" style={{fontSize: 14, lineHeight: 1.4, color: '#555', marginTop: 10, paddingTop: 10, borderTop: '1px solid #eee'}}>{more}</div>}
-          <div className="peek-hint" style={{fontSize: 12, color: '#999', marginTop: 12}}>Tap anywhere to close</div>
+          <div id={hintId} className="peek-hint" style={{fontSize: 12, color: '#999', marginTop: 12}}>{hint}</div>
         </div>
       </div>
     </div>
